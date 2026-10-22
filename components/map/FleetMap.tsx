@@ -533,9 +533,9 @@ export default function FleetMap({
   };
 
   return (
-    <div className={`relative w-full rounded-2xl overflow-hidden border border-slate-200 shadow-sm ${className}`}>
+    <div className={`relative isolate w-full rounded-2xl overflow-hidden border border-slate-200 shadow-sm ${className}`}>
       {/* Map Header Overlay */}
-      <div className="absolute top-3 left-3 z-[1000] flex flex-col sm:flex-row items-start sm:items-center gap-2">
+      <div className="absolute top-3 left-3 z-20 flex flex-col sm:flex-row items-start sm:items-center gap-2">
         <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/80 shadow-md flex items-center gap-2 text-xs font-bold text-slate-800">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
           <span>OpenStreetMap Live Dispatch</span>
@@ -552,7 +552,7 @@ export default function FleetMap({
       </div>
 
       {/* Action Controls Overlay (Live GPS, Mindanao, NCR, Recenter) */}
-      <div className="absolute top-3 right-3 z-[1000] flex flex-wrap items-center justify-end gap-1.5">
+      <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5">
         {/* Live GPS Button */}
         <button
           type="button"
