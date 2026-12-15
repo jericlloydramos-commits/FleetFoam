@@ -1,27 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import fs from 'fs';
-import path from 'path';
 import { supabase, isMockMode, mockDb } from '@/lib/supabase';
+import { hasSharedJobConflict } from '@/lib/server-jobs-store';
 import { AvailabilityResponse } from '@/lib/types';
-
-function checkSharedJobsConflict(date: string, timeSlot: string): boolean {
-  try {
-    const DATA_DIR = path.join(process.cwd(), '.data');
-    const JOBS_FILE = path.join(DATA_DIR, 'shared_jobs.json');
-    if (fs.existsSync(JOBS_FILE)) {
-      const jobs = JSON.parse(fs.readFileSync(JOBS_FILE, 'utf-8'));
-      if (Array.isArray(jobs)) {
-        return jobs.some(
-          (j: any) =>
-            j.booking?.appointment_date === date &&
-            j.booking?.time_slot === timeSlot &&
-            j.status !== 'CANCELLED'
-        );
-      }
-    }
-  } catch {}
-  return false;
-}
+import { availabilityQuerySchema } from '@/lib/validations/booking';
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
@@ -37,7 +18,7 @@ export async function GET(request: NextRequest) {
 
   try {
     // 1. Shared jobs conflict check
-    if (checkSharedJobsConflict(date, timeSlot)) {
+    if (hasSharedJobConflict(date, timeSlot)) {
       return NextResponse.json<AvailabilityResponse>(
         {
           available: false,
@@ -110,17 +91,23 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { date, time_slot } = body;
+    const parsed = availabilityQuerySchema.safeParse(body);
 
-    if (!date || !time_slot) {
+    if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Missing required body fields: date and time_slot' },
+        {
+          error: 'Missing required body fields: date and time_slot',
+          code: 'VALIDATION_ERROR',
+          details: parsed.error.flatten().fieldErrors,
+        },
         { status: 400 }
       );
     }
 
+    const { date, time_slot } = parsed.data;
+
     // 1. Shared jobs conflict check
-    if (checkSharedJobsConflict(date, time_slot)) {
+    if (hasSharedJobConflict(date, time_slot)) {
       return NextResponse.json<AvailabilityResponse>(
         {
           available: false,

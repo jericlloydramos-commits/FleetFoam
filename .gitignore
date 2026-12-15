@@ -37,3 +37,9 @@ Thumbs.db
 .data/
 **/.data/
 /scripts/
+supabase/.temp/
+
+# Private Team Presentation Reviewers & Scripts (Do not commit to GitHub)
+*REVIEWER*.md
+*DEFENSE*.md
+*PRESENTATION*.md

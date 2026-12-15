@@ -48,6 +48,24 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
               <span>Dashboard (OPS-01)</span>
             </Link>
 
+            {/* Active Dispatch Queue (Dedicated Page per Sir Kristian's Requirement) */}
+            <Link
+              href="/ops/dispatch"
+              className={`flex items-center gap-3 px-3 py-2.5 rounded-xl font-semibold text-xs tracking-tight transition-all ${
+                pathname === '/ops/dispatch'
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Truck size={18} className={pathname === '/ops/dispatch' ? 'text-white' : 'text-sky-600'} />
+              <div className="flex items-center justify-between w-full">
+                <span>Active Dispatch Queue</span>
+                <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-full ${pathname === '/ops/dispatch' ? 'bg-sky-700 text-white' : 'bg-sky-100 text-sky-800'}`}>
+                  QUEUE
+                </span>
+              </div>
+            </Link>
+
             <Link
               href="/ops?tab=map"
               className={`flex items-center gap-3 px-3 py-2.5 rounded-xl font-medium text-xs tracking-tight transition-all ${

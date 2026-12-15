@@ -21,6 +21,7 @@ import {
   CheckCircle2,
   PhoneCall,
   UserCheck,
+  User,
   Sparkles,
   Star,
   RefreshCw,
@@ -45,6 +46,11 @@ export default function MyAppointmentsPage() {
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACTIVE' | 'HISTORY'>('ALL');
+  const [approvalModalOpen, setApprovalModalOpen] = useState(false);
+  const [hasPromptedApproval, setHasPromptedApproval] = useState(false);
+  const [cancelLockedModalOpen, setCancelLockedModalOpen] = useState(false);
+  const [supportModalOpen, setSupportModalOpen] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
   const loadBookings = useCallback(async () => {
     if (!user) {
@@ -54,34 +60,60 @@ export default function MyAppointmentsPage() {
     }
 
     try {
-      // 1. Live sync customer's bookings from Supabase
+      // 1. Live sync customer's bookings & jobs from server API & Supabase
+      await mockDb.syncJobsFromApi();
       await mockDb.syncBookingsFromSupabase(user.id, profile?.role);
     } catch {
       // Fallback to local cache
     }
 
-    // 2. Filter bookings strictly by authenticated customer (or all for Operations)
-    const userBookings = mockDb.getBookingsByCustomerId(user.id, profile?.role, user.email);
-    setBookings(userBookings);
-
-    // 3. Load all jobs to dynamically resolve crew assignees and live statuses
+    // 2. Load all jobs to dynamically resolve crew assignees and live statuses
     const allJobs = mockDb.getJobs();
     setJobs(allJobs);
 
-    // 4. Selected booking tracking
-    setSelectedBooking((prev) => {
-      if (prev && userBookings.some((b) => b.id === prev.id)) {
-        return userBookings.find((b) => b.id === prev.id) || null;
-      }
-      return userBookings.length > 0 ? userBookings[0] : null;
-    });
+    // 3. Filter bookings with deep job-synchronization & customer profile matching
+    const userBookings = mockDb.getBookingsByCustomerId(user.id, profile?.role, user.email);
+    setBookings(userBookings);
 
-    // 5. Look for recent unread notifications for this customer
+    // 4. Auto-prioritize booking awaiting customer approval (CUS-09 & Sir Kristian approval requirement)
+    const awaitingJob = allJobs.find((j) => j.status === 'AWAITING_APPROVAL');
+    const awaitingBooking = userBookings.find((b) => {
+      const matchJob = allJobs.find((j) => j.booking_id === b.id || j.id === b.id);
+      return b.status === 'AWAITING_APPROVAL' || matchJob?.status === 'AWAITING_APPROVAL';
+    }) || (awaitingJob?.booking ? userBookings.find((b) => b.id === awaitingJob.booking_id || b.id === awaitingJob.booking?.id || b.vehicle_plate === awaitingJob.booking?.vehicle_plate) : undefined);
+
+    if (awaitingBooking) {
+      setSelectedBooking(awaitingBooking);
+      if (!hasPromptedApproval) {
+        setApprovalModalOpen(true);
+        setHasPromptedApproval(true);
+      }
+    } else if (awaitingJob && awaitingJob.booking) {
+      const tempBooking: Booking = {
+        ...awaitingJob.booking,
+        id: awaitingJob.booking_id || awaitingJob.booking.id,
+        status: 'AWAITING_APPROVAL',
+      };
+      setSelectedBooking(tempBooking);
+      if (!hasPromptedApproval) {
+        setApprovalModalOpen(true);
+        setHasPromptedApproval(true);
+      }
+    } else {
+      setSelectedBooking((prev) => {
+        if (prev && userBookings.some((b) => b.id === prev.id)) {
+          return userBookings.find((b) => b.id === prev.id) || null;
+        }
+        return userBookings.length > 0 ? userBookings[0] : null;
+      });
+    }
+
+    // 5. Look for recent unread notifications for this customer (prioritize SERVICE_AWAITING_APPROVAL)
     const notifs = mockDb.getNotifications(user.id, profile?.role, user.email);
     const latest = notifs.find(
       (n) =>
-        (n.type === 'CUSTOMER_ACCEPTED' ||
-          n.type === 'SERVICE_AWAITING_APPROVAL' ||
+        (n.type === 'SERVICE_AWAITING_APPROVAL' ||
+          n.type === 'CUSTOMER_ACCEPTED' ||
           n.type === 'CUSTOMER_APPROVED_RATED' ||
           n.type === 'FOLLOWUP_RESCHEDULED' ||
           n.type === 'JOB_COMPLETED_CUSTOMER') &&
@@ -89,8 +121,12 @@ export default function MyAppointmentsPage() {
     );
     if (latest) {
       setActiveNotification(latest);
+      if (latest.type === 'SERVICE_AWAITING_APPROVAL' && !hasPromptedApproval) {
+        setApprovalModalOpen(true);
+        setHasPromptedApproval(true);
+      }
     }
-  }, [user, profile]);
+  }, [user, profile, hasPromptedApproval]);
 
   useEffect(() => {
     loadBookings();
@@ -142,15 +178,15 @@ export default function MyAppointmentsPage() {
     // Evaluation Rule (Sir Kristian): "Once approved, dapat dili na ma cancel"
     const booking = bookings.find((b) => b.id === bookingId);
     if (booking?.is_approved) {
-      alert('⚠️ Cancellation Locked: This appointment has been confirmed and approved by Operations Dispatch. In accordance with policy, confirmed appointments cannot be cancelled online. Please contact Customer Support for urgent assistance.');
       setCancelModalOpen(false);
+      setCancelLockedModalOpen(true);
       return;
     }
 
     const success = mockDb.cancelBooking(bookingId);
     if (!success) {
-      alert('⚠️ Cancellation Locked: This booking has already been approved and cannot be cancelled.');
       setCancelModalOpen(false);
+      setCancelLockedModalOpen(true);
       return;
     }
 
@@ -160,26 +196,46 @@ export default function MyAppointmentsPage() {
     setTimeout(() => setCancellationSuccess(false), 4000);
   };
 
-  const handleDeleteBooking = async (bookingId: string) => {
-    if (window.confirm('Are you sure you want to permanently remove this past appointment record from your history?')) {
-      mockDb.deleteBooking(bookingId);
-      setActionToast('Past appointment record successfully removed from your history.');
-      setTimeout(() => setActionToast(null), 5000);
-      await loadBookings();
-    }
+  const handleDeleteBooking = (bookingId: string) => {
+    setDeleteTargetId(bookingId);
   };
 
   // Customer clicks "Approve Work" -> marks service as completed and triggers rating feature right after
-  const handleApprove = async () => {
-    if (!selectedBooking) return;
-    const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                        mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-    const targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+  const handleApprove = async (explicitTargetId?: string | React.MouseEvent) => {
+    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
+                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
+
+    let targetId = typeof explicitTargetId === 'string' ? explicitTargetId : undefined;
+    if (!targetId) {
+      if (selectedBooking && (selectedBooking.status === 'AWAITING_APPROVAL' || awaitingJob?.booking_id === selectedBooking.id)) {
+        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
+                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
+        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+      } else if (awaitingJob) {
+        targetId = awaitingJob.id;
+      } else if (selectedBooking) {
+        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
+                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
+        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+      }
+    }
+
+    if (!targetId) return;
 
     setIsSubmitting(true);
     try {
       const res = mockDb.approveJob(targetId);
       if (res.success) {
+        setApprovalModalOpen(false);
+        setActiveNotification(null);
+
+        // Mark any SERVICE_AWAITING_APPROVAL notification as read
+        mockDb.getNotifications().forEach((n) => {
+          if (n.type === 'SERVICE_AWAITING_APPROVAL') {
+            mockDb.markNotificationAsRead(n.id);
+          }
+        });
+
         await loadBookings();
         // Immediately pop up the rating feature right after approving
         setRatingValue(5);
@@ -197,10 +253,17 @@ export default function MyAppointmentsPage() {
 
   // Customer submits rating right after approval or from history
   const handleRateSubmit = async () => {
-    if (!selectedBooking) return;
-    const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                        mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-    const targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
+                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
+    let targetId: string | undefined;
+    if (selectedBooking) {
+      const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
+                          mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
+      targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+    } else if (awaitingJob) {
+      targetId = awaitingJob.id;
+    }
+    if (!targetId) return;
 
     setIsSubmitting(true);
     try {
@@ -223,16 +286,31 @@ export default function MyAppointmentsPage() {
     }
   };
 
-  const handleApproveAndRate = async () => {
-    if (!selectedBooking) return;
-    const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                        mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-    const targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+  const handleApproveAndRate = async (explicitTargetId?: string | React.MouseEvent) => {
+    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
+                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
+    let targetId = typeof explicitTargetId === 'string' ? explicitTargetId : undefined;
+    if (!targetId) {
+      if (selectedBooking && (selectedBooking.status === 'AWAITING_APPROVAL' || awaitingJob?.booking_id === selectedBooking.id)) {
+        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
+                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
+        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+      } else if (awaitingJob) {
+        targetId = awaitingJob.id;
+      } else if (selectedBooking) {
+        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
+                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
+        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+      }
+    }
+    if (!targetId) return;
 
     setIsSubmitting(true);
     try {
       const res = mockDb.approveAndRateJob(targetId, ratingValue, ratingReview.trim() || undefined);
       if (res.success) {
+        setApprovalModalOpen(false);
+        setActiveNotification(null);
         setRateModalOpen(false);
         setRatingReview('');
         setActionToast(
@@ -247,15 +325,25 @@ export default function MyAppointmentsPage() {
   };
 
   const handleSendFeedback = async () => {
-    if (!selectedBooking || !feedbackText.trim()) return;
-    const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                        mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-    const targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+    if (!feedbackText.trim()) return;
+    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
+                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
+    let targetId: string | undefined;
+    if (selectedBooking) {
+      const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
+                          mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
+      targetId = matchingJob ? matchingJob.id : selectedBooking.id;
+    } else if (awaitingJob) {
+      targetId = awaitingJob.id;
+    }
+    if (!targetId) return;
 
     setIsSubmitting(true);
     try {
       const res = mockDb.rejectJobWithFeedback(targetId, feedbackText.trim());
       if (res.success) {
+        setApprovalModalOpen(false);
+        setActiveNotification(null);
         setFeedbackModalOpen(false);
         setFeedbackText('');
         setActionToast(
@@ -339,7 +427,9 @@ export default function MyAppointmentsPage() {
           <div
             role="status"
             className={`p-4 rounded-2xl border-2 shadow-md flex items-center justify-between gap-4 animate-fadeIn ${
-              activeNotification.type === 'JOB_COMPLETED_CUSTOMER'
+              activeNotification.type === 'SERVICE_AWAITING_APPROVAL'
+                ? 'bg-purple-50 border-purple-400 text-purple-950'
+                : activeNotification.type === 'JOB_COMPLETED_CUSTOMER'
                 ? 'bg-emerald-50 border-emerald-400 text-emerald-950'
                 : 'bg-sky-50 border-sky-400 text-sky-950'
             }`}
@@ -347,12 +437,16 @@ export default function MyAppointmentsPage() {
             <div className="flex items-center gap-3">
               <div
                 className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  activeNotification.type === 'JOB_COMPLETED_CUSTOMER'
+                  activeNotification.type === 'SERVICE_AWAITING_APPROVAL'
+                    ? 'bg-purple-600 text-white'
+                    : activeNotification.type === 'JOB_COMPLETED_CUSTOMER'
                     ? 'bg-emerald-500 text-white'
                     : 'bg-sky-600 text-white'
                 }`}
               >
-                {activeNotification.type === 'JOB_COMPLETED_CUSTOMER' ? (
+                {activeNotification.type === 'SERVICE_AWAITING_APPROVAL' ? (
+                  <Sparkles size={22} className="animate-pulse text-amber-300" />
+                ) : activeNotification.type === 'JOB_COMPLETED_CUSTOMER' ? (
                   <Sparkles size={22} className="animate-pulse" />
                 ) : (
                   <UserCheck size={22} />
@@ -362,7 +456,9 @@ export default function MyAppointmentsPage() {
                 <div className="flex items-center gap-2">
                   <span
                     className={`text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded ${
-                      activeNotification.type === 'JOB_COMPLETED_CUSTOMER'
+                      activeNotification.type === 'SERVICE_AWAITING_APPROVAL'
+                        ? 'bg-purple-200 text-purple-900'
+                        : activeNotification.type === 'JOB_COMPLETED_CUSTOMER'
                         ? 'bg-emerald-200 text-emerald-900'
                         : 'bg-sky-200 text-sky-900'
                     }`}
@@ -375,19 +471,100 @@ export default function MyAppointmentsPage() {
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                mockDb.markNotificationAsRead(activeNotification.id);
-                setActiveNotification(null);
-              }}
-              className="p-1.5 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
-              title="Dismiss"
-            >
-              ✕
-            </button>
+            <div className="flex items-center gap-2">
+              {activeNotification.type === 'SERVICE_AWAITING_APPROVAL' && (
+                <button
+                  type="button"
+                  onClick={() => setApprovalModalOpen(true)}
+                  className="px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white font-black text-xs uppercase tracking-wider shadow-sm flex items-center gap-1 cursor-pointer"
+                >
+                  <Sparkles size={13} className="text-amber-300" /> Review & Approve
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  mockDb.markNotificationAsRead(activeNotification.id);
+                  setActiveNotification(null);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-600 text-xs font-bold cursor-pointer"
+                title="Dismiss"
+              >
+                ✕
+              </button>
+            </div>
           </div>
         )}
+
+        {/* Persistent Detailing Finished • Inspection & Approval Required Alert Banner */}
+        {(() => {
+          const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
+                              mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
+          const isAwaiting = selectedBooking?.status === 'AWAITING_APPROVAL' || awaitingJob !== undefined;
+          if (!isAwaiting) return null;
+
+          const specialistName = awaitingJob?.assignee?.name || jobs.find((j) => j.booking_id === selectedBooking?.id)?.assignee?.name || 'Detail Specialist';
+          const vehicleMake = awaitingJob?.booking?.vehicle_make || selectedBooking?.vehicle_make || 'Vehicle';
+          const vehiclePlate = awaitingJob?.booking?.vehicle_plate || selectedBooking?.vehicle_plate || 'N/A';
+
+          return (
+            <div
+              role="alert"
+              className="p-4 sm:p-5 rounded-2xl border-2 border-purple-500 bg-gradient-to-r from-purple-50 via-indigo-50 to-emerald-50 text-slate-900 shadow-lg flex flex-col md:flex-row items-start md:items-center justify-between gap-4 animate-fadeIn"
+            >
+              <div className="flex items-start gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-purple-600 text-white flex items-center justify-center shrink-0 shadow-md">
+                  <Sparkles size={24} className="text-amber-300 animate-pulse" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-purple-600 text-white shadow-xs">
+                      Inspection & Approval Required
+                    </span>
+                    <span className="text-xs font-mono font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-purple-200">
+                      {vehicleMake} [{vehiclePlate}]
+                    </span>
+                  </div>
+                  <p className="text-xs font-extrabold text-slate-800 mt-1">
+                    Detail Specialist <strong className="text-purple-700 underline font-black">{specialistName}</strong> has finished detailing your vehicle on-site. Please inspect and approve your service!
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 w-full md:w-auto shrink-0 flex-wrap">
+                <button
+                  type="button"
+                  id="btn-open-approval-modal"
+                  onClick={() => setApprovalModalOpen(true)}
+                  className="flex-1 md:flex-none px-4 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-black text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:scale-105"
+                >
+                  <Sparkles size={15} className="text-amber-300" />
+                  <span>Inspect & Approve</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => handleApprove(awaitingJob?.id || selectedBooking?.id)}
+                  className="flex-1 md:flex-none px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:scale-105 disabled:opacity-50"
+                >
+                  <CheckCircle2 size={16} />
+                  <span>Approve Work</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setFeedbackText('');
+                    setFeedbackModalOpen(true);
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-rose-50 border border-rose-300 text-rose-700 font-bold text-xs uppercase tracking-wider shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <AlertTriangle size={15} className="text-rose-600" />
+                  <span>Report Issue</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {bookings.length === 0 ? (
           /* Empty State (CUS Empty State) */
@@ -910,8 +1087,8 @@ export default function MyAppointmentsPage() {
                   <div className="flex flex-col sm:flex-row justify-between items-center gap-3 pt-6 border-t border-slate-200">
                     <button
                       type="button"
-                      onClick={() => alert('Customer Care Line: (800) 555-FOAM')}
-                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-center gap-2 min-h-[44px]"
+                      onClick={() => setSupportModalOpen(true)}
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 flex items-center justify-center gap-2 min-h-[44px] cursor-pointer transition-all"
                     >
                       <PhoneCall size={14} className="text-sky-600" /> Contact Support
                     </button>
@@ -945,17 +1122,28 @@ export default function MyAppointmentsPage() {
 
                     {!isAwaitingApproval && !isCancelled && !isCompleted && (
                       isApprovedByOps ? (
-                        <div
-                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-100 border border-slate-300 text-slate-600 text-xs font-bold flex items-center justify-center gap-2 cursor-not-allowed select-none"
-                          title="Approved by Operations: Once approved, appointments cannot be cancelled per policy."
+                        <button
+                          type="button"
+                          onClick={() => setCancelLockedModalOpen(true)}
+                          className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs hover:scale-[1.01] active:scale-[0.99] min-h-[44px]"
+                          title="Approved by Operations: Once approved, appointments cannot be cancelled per policy. Click to view policy."
                         >
-                          <Lock size={14} className="text-amber-600 shrink-0" />
+                          <Lock size={14} className="text-amber-600 shrink-0 animate-pulse" />
                           <span>Approved by Operations &bull; Cancellation Locked</span>
-                        </div>
+                          <span className="text-[10px] bg-amber-200/90 text-amber-900 font-black px-2 py-0.5 rounded-md">
+                            Policy Info
+                          </span>
+                        </button>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => setCancelModalOpen(true)}
+                          onClick={() => {
+                            if (selectedBooking.is_approved) {
+                              setCancelLockedModalOpen(true);
+                            } else {
+                              setCancelModalOpen(true);
+                            }
+                          }}
                           className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-50 hover:bg-rose-50 text-slate-500 hover:text-rose-700 border border-slate-200 hover:border-rose-200 text-xs font-bold flex items-center justify-center gap-2 transition-all min-h-[44px] cursor-pointer"
                         >
                           <XCircle size={16} /> Cancel Appointment
@@ -1179,8 +1367,15 @@ export default function MyAppointmentsPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleCancelBooking(selectedBooking.id)}
-                  className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md min-h-[44px]"
+                  onClick={() => {
+                    if (selectedBooking.is_approved) {
+                      setCancelModalOpen(false);
+                      setCancelLockedModalOpen(true);
+                    } else {
+                      handleCancelBooking(selectedBooking.id);
+                    }
+                  }}
+                  className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md min-h-[44px] cursor-pointer transition-all"
                 >
                   Confirm Cancellation
                 </button>
@@ -1188,6 +1383,337 @@ export default function MyAppointmentsPage() {
             </div>
           </div>
         )}
+
+        {/* ─── MODAL 3B: Modern Cancellation Locked / Operations Policy Popup ─── */}
+        {cancelLockedModalOpen && selectedBooking && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-md p-4 animate-fadeIn">
+            <div className="stitch-card max-w-lg w-full p-6 sm:p-7 space-y-5 shadow-2xl animate-scaleIn bg-white rounded-3xl border border-slate-200 relative overflow-hidden">
+              {/* Amber Accent Top Bar */}
+              <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600" />
+
+              {/* Animated Lock Badge */}
+              <div className="relative mx-auto w-16 h-16 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-600 flex items-center justify-center shadow-md">
+                <Lock size={32} className="text-amber-600 animate-pulse" />
+                <span className="absolute -top-1 -right-1 flex h-4 w-4">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-4 w-4 bg-amber-500 border-2 border-white"></span>
+                </span>
+              </div>
+
+              <div className="text-center space-y-2">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-black uppercase tracking-wider">
+                  <ShieldCheck size={14} className="text-amber-700" />
+                  <span>Operations Policy &bull; Cancellation Restricted</span>
+                </div>
+                <h3 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                  Cancellation Locked by Operations
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+                  This appointment has already been confirmed and approved by Operations Dispatch. In accordance with FleetFoam scheduling policy <span className="font-bold text-slate-900">(&ldquo;Once approved, dili na ma cancel&rdquo;)</span>, confirmed bookings cannot be cancelled online to protect crew dispatch logistics.
+                </p>
+              </div>
+
+              {/* Booking Snapshot Card */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+                <div className="flex justify-between items-center text-slate-500">
+                  <span className="font-semibold">Appointment ID:</span>
+                  <span className="font-mono font-bold text-slate-800">#{selectedBooking.id}</span>
+                </div>
+                <div className="flex justify-between items-center text-slate-500">
+                  <span className="font-semibold">Vehicle:</span>
+                  <span className="font-extrabold text-slate-900">
+                    {selectedBooking.vehicle_make} {selectedBooking.vehicle_model} ({selectedBooking.vehicle_plate})
+                  </span>
+                </div>
+                <div className="flex justify-between items-center text-slate-500">
+                  <span className="font-semibold">Service Package:</span>
+                  <span className="font-bold text-slate-800">{selectedBooking.service?.name}</span>
+                </div>
+                <div className="flex justify-between items-center text-slate-500">
+                  <span className="font-semibold">Reserved Slot:</span>
+                  <span className="font-bold text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded">
+                    {selectedBooking.appointment_date} &bull; {selectedBooking.time_slot}
+                  </span>
+                </div>
+                <div className="pt-2 border-t border-slate-200 flex items-start gap-2 text-[11px] text-slate-500">
+                  <Clock size={14} className="text-amber-600 shrink-0 mt-0.5" />
+                  <span>Mobile equipment, cleaning supplies, and route coordination have already been secured for this window.</span>
+                </div>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCancelLockedModalOpen(false);
+                    setSupportModalOpen(true);
+                  }}
+                  className="w-full py-3.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer min-h-[44px] hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  <PhoneCall size={16} /> Contact Dispatch Coordinator
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCancelLockedModalOpen(false)}
+                  className="w-full py-3 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 transition-colors min-h-[44px] cursor-pointer"
+                >
+                  Understood &bull; Keep Appointment
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ─── MODAL 3C: Customer Support Hotline Modal ─── */}
+        {supportModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-md p-4 animate-fadeIn">
+            <div className="stitch-card max-w-md w-full p-6 sm:p-7 space-y-5 shadow-2xl animate-scaleIn bg-white rounded-3xl border border-slate-200 relative overflow-hidden">
+              <div className="absolute top-0 left-0 right-0 h-2 bg-gradient-to-r from-sky-400 via-sky-500 to-indigo-600" />
+              <div className="w-14 h-14 rounded-2xl bg-sky-50 border-2 border-sky-200 text-sky-600 flex items-center justify-center mx-auto shadow-sm">
+                <PhoneCall size={28} className="text-sky-600" />
+              </div>
+
+              <div className="text-center space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-100 text-sky-900 border border-sky-300 text-[11px] font-black uppercase tracking-wider">
+                  <ShieldCheck size={13} className="text-sky-700" />
+                  FleetFoam Support Desk
+                </div>
+                <h3 className="text-xl font-black text-slate-900">Customer Support</h3>
+                <p className="text-xs text-slate-500 max-w-xs mx-auto">
+                  Need urgent changes or assistance with your appointment?
+                </p>
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Dispatch Hotline</span>
+                    <span className="font-mono font-black text-sm text-slate-900">(02) 8888-FOAM</span>
+                  </div>
+                  <a
+                    href="tel:0288883626"
+                    className="px-3 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg text-xs flex items-center gap-1 shadow-sm"
+                  >
+                    <PhoneCall size={12} /> Call Landline
+                  </a>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-slate-400 block">Mobile Operations Desk</span>
+                    <span className="font-mono font-black text-sm text-slate-900">+63 917 555 0192</span>
+                  </div>
+                  <a
+                    href="tel:+639175550192"
+                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg text-xs flex items-center gap-1 shadow-sm"
+                  >
+                    <PhoneCall size={12} /> Call Mobile
+                  </a>
+                </div>
+
+                <div className="p-3 bg-sky-50/70 rounded-xl border border-sky-200 text-[11px] text-sky-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Clock size={13} className="text-sky-700" /> Support Hours
+                  </div>
+                  <p className="text-slate-600">Monday &ndash; Sunday &bull; 7:00 AM &ndash; 7:00 PM (PHT)</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSupportModalOpen(false)}
+                className="w-full py-3 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 transition-colors min-h-[44px] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ─── MODAL 3D: Delete Record Confirmation Modal ─── */}
+        {deleteTargetId && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-md p-4 animate-fadeIn">
+            <div className="stitch-card max-w-md w-full p-6 space-y-4 shadow-2xl animate-scaleIn bg-white rounded-3xl border border-slate-200">
+              <div className="w-14 h-14 rounded-2xl bg-rose-50 border-2 border-rose-200 text-rose-600 flex items-center justify-center mx-auto shadow-sm">
+                <Trash2 size={26} className="text-rose-600" />
+              </div>
+
+              <div className="text-center space-y-1.5">
+                <h3 className="text-lg font-black text-slate-900">
+                  Remove Appointment Record?
+                </h3>
+                <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+                  Are you sure you want to permanently remove this past appointment record from your view? This action cannot be undone.
+                </p>
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteTargetId(null)}
+                  className="flex-1 py-3 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 min-h-[44px] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const idToDelete = deleteTargetId;
+                    setDeleteTargetId(null);
+                    mockDb.deleteBooking(idToDelete);
+                    setActionToast('Past appointment record successfully removed from your history.');
+                    setTimeout(() => setActionToast(null), 5000);
+                    await loadBookings();
+                  }}
+                  className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-wider shadow-md min-h-[44px] cursor-pointer transition-all hover:scale-[1.01] active:scale-[0.99]"
+                >
+                  Confirm Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Dedicated Customer Vehicle Inspection & Approval Popup Modal */}
+        {approvalModalOpen && (selectedBooking || jobs.some((j) => j.status === 'AWAITING_APPROVAL')) && (() => {
+          const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
+                              mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
+          const targetBooking = (selectedBooking?.status === 'AWAITING_APPROVAL' ? selectedBooking : null) ||
+                                (awaitingJob?.booking as Booking) ||
+                                selectedBooking;
+          const targetJob = awaitingJob || (targetBooking ? jobs.find((j) => j.booking_id === targetBooking.id || j.id === targetBooking.id) : undefined);
+          const specialistName = targetJob?.assignee?.name || awaitingJob?.assignee?.name || 'Detail Specialist';
+
+          if (!targetBooking) return null;
+
+          return (
+            <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/75 backdrop-blur-md p-4 overflow-y-auto animate-fadeIn">
+              <div className="stitch-card max-w-lg w-full p-6 sm:p-7 space-y-5 shadow-2xl border-2 border-purple-400 bg-white rounded-3xl animate-scaleIn my-8">
+                {/* Header */}
+                <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-lg ring-4 ring-purple-100">
+                      <Sparkles size={24} className="text-amber-300 animate-pulse" />
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-purple-100 text-purple-900 border border-purple-200">
+                        Customer Quality Sign-Off Required
+                      </span>
+                      <h3 className="text-lg font-black text-slate-900 mt-1 leading-tight">
+                        Detail Specialist Finished Detailing Your Vehicle!
+                      </h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setApprovalModalOpen(false)}
+                    className="p-1.5 text-slate-400 hover:text-slate-600 text-base font-bold cursor-pointer rounded-lg hover:bg-slate-100"
+                    title="Close popup"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {/* Service & Specialist Details Card */}
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <h4 className="text-base font-extrabold text-slate-900">
+                        {targetBooking.vehicle_make} {targetBooking.vehicle_model}
+                      </h4>
+                      <p className="text-xs font-semibold text-slate-600">
+                        {targetBooking.service?.name || 'Full Mobile Detail Service'}
+                      </p>
+                    </div>
+                    <span className="text-xs font-mono font-bold bg-white px-2.5 py-1 rounded-lg border border-slate-200 text-slate-800 shadow-2xs">
+                      {targetBooking.vehicle_plate}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/80 text-xs">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Detail Specialist</span>
+                      <span className="font-extrabold text-purple-800 flex items-center gap-1 mt-0.5">
+                        <User size={13} />
+                        {specialistName}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-400 block">Location (PH)</span>
+                      <span className="font-bold text-slate-700 truncate block mt-0.5">
+                        {targetBooking.service_location}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Inspection Checklist */}
+                <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 text-xs text-slate-700 leading-relaxed space-y-2">
+                  <div className="font-black text-emerald-900 flex items-center gap-1.5">
+                    <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                    Specialist Detailing Checklist Complete
+                  </div>
+                  <ul className="text-[11px] text-slate-600 space-y-1 pl-1">
+                    <li className="flex items-center gap-1.5 font-medium">
+                      <span className="text-emerald-600 font-bold">✓</span> Exterior foam bath, hand shampoo wash & crystal window polish
+                    </li>
+                    <li className="flex items-center gap-1.5 font-medium">
+                      <span className="text-emerald-600 font-bold">✓</span> Wheels, rims, tire gloss & engine bay inspection
+                    </li>
+                    <li className="flex items-center gap-1.5 font-medium">
+                      <span className="text-emerald-600 font-bold">✓</span> Deep interior vacuum & dashboard sanitization
+                    </li>
+                  </ul>
+                  <p className="text-[11px] text-slate-500 pt-1 border-t border-emerald-100">
+                    As the customer, you have final authority. Specialist <strong className="text-slate-900">{specialistName}</strong> cannot complete this service without your approval.
+                  </p>
+                </div>
+
+                {/* Action Decision Buttons */}
+                <div className="space-y-2.5 pt-1">
+                  <button
+                    id="btn-popup-approve-work"
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={async () => {
+                      setApprovalModalOpen(false);
+                      await handleApprove(targetJob?.id || targetBooking?.id);
+                    }}
+                    className="w-full min-h-[52px] py-3.5 px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-wider rounded-2xl shadow-lg flex items-center justify-center gap-2.5 transition-all cursor-pointer ring-2 ring-emerald-400/50 hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50"
+                  >
+                    <CheckCircle2 size={20} className="text-emerald-100 shrink-0" />
+                    <span className="text-sm font-black">Approve Work & Rate Specialist</span>
+                  </button>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => {
+                        setApprovalModalOpen(false);
+                        setFeedbackText('');
+                        setFeedbackModalOpen(true);
+                      }}
+                      className="flex-1 py-3 px-4 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border-2 border-rose-300 hover:border-rose-400 font-black text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <AlertTriangle size={16} className="text-rose-600 shrink-0" />
+                      <span>Report Issue</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setApprovalModalOpen(false)}
+                      className="py-3 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+                    >
+                      Review on Dashboard
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </main>
       </div>
     </RoleGuard>

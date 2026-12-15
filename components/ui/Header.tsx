@@ -204,11 +204,14 @@ export const Header: React.FC = () => {
                       </div>
                     ) : (
                       notifications.map((notif) => {
+                        const isAwaitingApproval = notif.type === 'SERVICE_AWAITING_APPROVAL';
                         const isCrewAssigned = notif.type === 'CREW_ASSIGNED';
                         const isCustomerAccepted = notif.type === 'CUSTOMER_ACCEPTED';
                         const isCompleted = notif.type === 'JOB_COMPLETED_ADMIN' || notif.type === 'JOB_COMPLETED_CUSTOMER';
 
-                        const iconBg = isCompleted
+                        const iconBg = isAwaitingApproval
+                          ? 'bg-purple-100 text-purple-700 ring-2 ring-purple-300'
+                          : isCompleted
                           ? 'bg-emerald-100 text-emerald-700'
                           : isCustomerAccepted
                           ? 'bg-sky-100 text-sky-700'
@@ -227,11 +230,13 @@ export const Header: React.FC = () => {
                               setNotifOpen(false);
                             }}
                             className={`p-3.5 flex items-start gap-3 cursor-pointer transition-colors hover:bg-slate-50 ${
-                              !notif.read ? 'bg-sky-50/40' : 'bg-white'
+                              !notif.read ? (isAwaitingApproval ? 'bg-purple-50/60' : 'bg-sky-50/40') : 'bg-white'
                             }`}
                           >
                             <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${iconBg}`}>
-                              {isCompleted ? (
+                              {isAwaitingApproval ? (
+                                <Sparkles size={16} className="text-purple-600 animate-pulse" />
+                              ) : isCompleted ? (
                                 <CheckCircle2 size={16} />
                               ) : isCustomerAccepted ? (
                                 <Sparkles size={16} />

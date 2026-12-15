@@ -102,13 +102,14 @@ export default function FleetMap({
   // Initialize Map with 100% Free OpenStreetMap Standard Tiles (No API key, No watermark)
   useEffect(() => {
     let isMounted = true;
+    const containerEl = mapContainerRef.current;
 
     async function initLeaflet() {
-      if (!mapContainerRef.current || mapInstanceRef.current) return;
+      if (!containerEl || mapInstanceRef.current) return;
 
       // Guard against Leaflet container re-initialization in React StrictMode
-      if ((mapContainerRef.current as any)?._leaflet_id) {
-        delete (mapContainerRef.current as any)._leaflet_id;
+      if ((containerEl as any)?._leaflet_id) {
+        delete (containerEl as any)._leaflet_id;
       }
 
       const L = (await import('leaflet')).default;
@@ -156,10 +157,10 @@ export default function FleetMap({
         }
       }
 
-      if (!isMounted || !mapContainerRef.current) return;
+      if (!isMounted || !containerEl) return;
 
       // Center Metro Manila by default, can be zoomed/switched to Mindanao
-      const map = L.map(mapContainerRef.current, {
+      const map = L.map(containerEl, {
         center: [14.5547, 121.04],
         zoom: 12,
         zoomControl: false,
@@ -200,9 +201,9 @@ export default function FleetMap({
         }
         mapInstanceRef.current = null;
       }
-      if (mapContainerRef.current) {
+      if (containerEl) {
         try {
-          delete (mapContainerRef.current as any)._leaflet_id;
+          delete (containerEl as any)._leaflet_id;
         } catch {}
       }
     };

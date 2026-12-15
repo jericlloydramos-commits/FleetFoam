@@ -1,42 +1,45 @@
 import { NextRequest, NextResponse } from 'next/server';
-import fs from 'fs';
-import path from 'path';
 import { supabase, isMockMode } from '@/lib/supabase';
+import { readSharedJobs, writeSharedJobs } from '@/lib/server-jobs-store';
 import { Job, JobStatus, Profile, Booking } from '@/lib/types';
 
-const DATA_DIR = path.join(process.cwd(), '.data');
-const JOBS_FILE = path.join(DATA_DIR, 'shared_jobs.json');
+const FALLBACK_CREW_PROFILES: Record<string, Profile> = {
+  'fbf9ee78-d157-4541-a153-00a9fcaca1b8': {
+    id: 'fbf9ee78-d157-4541-a153-00a9fcaca1b8',
+    email: 'crew@fleetfoam.com',
+    name: 'Marcus Vance (Crew Specialist)',
+    role: 'CREW',
+    status: 'ACTIVE',
+  },
+  '9745c6fb-04b5-4e3c-8177-80992f66a0f3': {
+    id: '9745c6fb-04b5-4e3c-8177-80992f66a0f3',
+    email: 'jeric@gmail.com',
+    name: 'JERIC LLOYD RAMOS',
+    role: 'CREW',
+    status: 'ACTIVE',
+  },
+};
 
-function readJobsFile(): Job[] {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    if (!fs.existsSync(JOBS_FILE)) {
-      return [];
-    }
-    const raw = fs.readFileSync(JOBS_FILE, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
+function findCrewScheduleConflict(jobs: Job[], currentJob: Job, crewId: string): Job | undefined {
+  const targetDate = currentJob.booking?.appointment_date;
+  const targetSlot = currentJob.booking?.time_slot;
+  if (!crewId || !targetDate || !targetSlot) return undefined;
 
-function saveJobsFile(jobs: Job[]) {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(JOBS_FILE, JSON.stringify(jobs, null, 2), 'utf-8');
-  } catch (err) {
-    console.error('Failed to save shared jobs file:', err);
-  }
+  return jobs.find(
+    (j) =>
+      j.id !== currentJob.id &&
+      j.booking_id !== currentJob.booking_id &&
+      j.assigned_to === crewId &&
+      j.status !== 'COMPLETED' &&
+      j.status !== 'CANCELLED' &&
+      j.booking?.appointment_date === targetDate &&
+      j.booking?.time_slot === targetSlot
+  );
 }
 
 // Ensure all database bookings exist as jobs
 async function getOrSyncAllJobs(): Promise<Job[]> {
-  const currentJobs = readJobsFile();
+  const currentJobs = readSharedJobs();
 
   if (!isMockMode) {
     try {
@@ -98,8 +101,33 @@ async function getOrSyncAllJobs(): Promise<Job[]> {
           }
         }
 
+        // Sanitize any legacy phantom crew (Carl Amil / Jaylord) to real Supabase crew
+        currentJobs.forEach((job) => {
+          if (job.assignee?.name === 'Carl Amil' || job.assigned_to === '32251872-73cb-47ee-8274-ae076bbfa924') {
+            const marcus = profilesMap.get('fbf9ee78-d157-4541-a153-00a9fcaca1b8');
+            job.assigned_to = marcus?.id || 'fbf9ee78-d157-4541-a153-00a9fcaca1b8';
+            job.assignee = marcus || {
+              id: 'fbf9ee78-d157-4541-a153-00a9fcaca1b8',
+              email: 'crew@fleetfoam.com',
+              name: 'Marcus Vance (Crew Specialist)',
+              role: 'CREW'
+            };
+            updated = true;
+          } else if (job.assignee?.name === 'Jaylord' || job.assigned_to === '9a744ca1-a1ba-4b73-bdf3-bee33c0bee99') {
+            const jeric = profilesMap.get('9745c6fb-04b5-4e3c-8177-80992f66a0f3');
+            job.assigned_to = jeric?.id || '9745c6fb-04b5-4e3c-8177-80992f66a0f3';
+            job.assignee = jeric || {
+              id: '9745c6fb-04b5-4e3c-8177-80992f66a0f3',
+              email: 'jeric@gmail.com',
+              name: 'JERIC LLOYD RAMOS',
+              role: 'CREW'
+            };
+            updated = true;
+          }
+        });
+
         if (updated) {
-          saveJobsFile(currentJobs);
+          writeSharedJobs(currentJobs);
         }
       }
     } catch (err) {
@@ -138,7 +166,7 @@ export async function POST(request: NextRequest) {
         },
         {
           id: '20000000-0000-0000-0000-000000000002',
-          customer_id: '5d04c0f9-8761-4426-91a3-e5c6f0c78767',
+          customer_id: 'bcf9a5cd-ae4a-4808-9656-a6b72f4b9b2e',
           service_id: '11111111-1111-1111-1111-111111111111',
           vehicle_make: 'Toyota',
           vehicle_model: 'Fortuner',
@@ -146,7 +174,7 @@ export async function POST(request: NextRequest) {
           service_location: 'BGC, Taguig City, Metro Manila',
           appointment_date: '2026-09-14',
           time_slot: '09:30 AM - 11:00 AM',
-          status: 'IN_PROGRESS'
+          status: 'AWAITING_APPROVAL'
         },
         {
           id: '30000000-0000-0000-0000-000000000003',
@@ -177,11 +205,11 @@ export async function POST(request: NextRequest) {
           status: 'SCHEDULED',
           updated_at: new Date().toISOString(),
           created_at: new Date().toISOString(),
-          assigned_to: '32251872-73cb-47ee-8274-ae076bbfa924',
+          assigned_to: 'fbf9ee78-d157-4541-a153-00a9fcaca1b8',
           assignee: {
-            id: '32251872-73cb-47ee-8274-ae076bbfa924',
-            email: 'amil@gmail.com',
-            name: 'Carl Amil',
+            id: 'fbf9ee78-d157-4541-a153-00a9fcaca1b8',
+            email: 'crew@fleetfoam.com',
+            name: 'Marcus Vance (Crew Specialist)',
             role: 'CREW'
           },
           booking: {
@@ -200,20 +228,20 @@ export async function POST(request: NextRequest) {
         {
           id: 'job-20000002',
           booking_id: '20000000-0000-0000-0000-000000000002',
-          status: 'IN_PROGRESS',
+          status: 'AWAITING_APPROVAL',
           updated_at: new Date().toISOString(),
           created_at: new Date().toISOString(),
-          assigned_to: '9a744ca1-a1ba-4b73-bdf3-bee33c0bee99',
+          assigned_to: '9745c6fb-04b5-4e3c-8177-80992f66a0f3',
           assignee: {
-            id: '9a744ca1-a1ba-4b73-bdf3-bee33c0bee99',
-            email: 'jaylord@gmail.com',
-            name: 'Jaylord',
+            id: '9745c6fb-04b5-4e3c-8177-80992f66a0f3',
+            email: 'jeric@gmail.com',
+            name: 'JERIC LLOYD RAMOS',
             role: 'CREW'
           },
           booking: {
             ...cleanBookings[1],
-            customer_name: 'EARLSTEPHEN SEÑORAN',
-            customer_email: 'e@gmail.com',
+            customer_name: 'EARLSTEPHEN PALICTE SENORAN',
+            customer_email: 'earl@gmail.com',
             service: {
               id: '11111111-1111-1111-1111-111111111111',
               name: 'Express Foam Wash',
@@ -247,7 +275,7 @@ export async function POST(request: NextRequest) {
         }
       ];
 
-      saveJobsFile(cleanJobs as unknown as Job[]);
+      writeSharedJobs(cleanJobs as unknown as Job[]);
       return NextResponse.json({ success: true, count: cleanJobs.length, jobs: cleanJobs });
     }
 
@@ -259,6 +287,21 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'ASSIGN') {
+      const currentJob = jobs[jobIndex];
+      const conflictJob = crewId ? findCrewScheduleConflict(jobs, currentJob, crewId) : undefined;
+
+      if (conflictJob) {
+        const conflictPlate = conflictJob.booking?.vehicle_plate || conflictJob.id.substring(0, 8);
+        return NextResponse.json(
+          {
+            error: `Crew Schedule Conflict: Specialist is already assigned to another active job (${conflictJob.booking?.vehicle_make || 'Vehicle'} ${conflictJob.booking?.vehicle_model || ''} [Plate: ${conflictPlate}]) on ${currentJob.booking?.appointment_date} at ${currentJob.booking?.time_slot}. Double-booking the same specialist is prohibited.`,
+            code: 'CREW_SCHEDULE_CONFLICT',
+            conflictingJobId: conflictJob.id,
+          },
+          { status: 409 }
+        );
+      }
+
       let crewProfile: Profile | null = null;
       if (crewId && !isMockMode) {
         try {
@@ -266,12 +309,18 @@ export async function POST(request: NextRequest) {
           if (p) crewProfile = p as Profile;
         } catch {}
       }
+      if (crewId && !crewProfile) {
+        crewProfile =
+          FALLBACK_CREW_PROFILES[crewId] ||
+          jobs.find((j) => j.assigned_to === crewId && j.assignee)?.assignee ||
+          null;
+      }
 
       jobs[jobIndex].assigned_to = crewId || undefined;
       jobs[jobIndex].assignee = crewProfile || undefined;
       jobs[jobIndex].updated_at = new Date().toISOString();
 
-      saveJobsFile(jobs);
+      writeSharedJobs(jobs);
 
       // Async sync to Supabase
       if (!isMockMode && jobs[jobIndex].booking_id) {
@@ -293,10 +342,14 @@ export async function POST(request: NextRequest) {
     if (action === 'UPDATE_STATUS') {
       jobs[jobIndex].status = status as JobStatus;
       jobs[jobIndex].updated_at = new Date().toISOString();
+      if (body.rating !== undefined) jobs[jobIndex].rating = body.rating;
+      if (body.review !== undefined) jobs[jobIndex].review = body.review;
       if (jobs[jobIndex].booking) {
         jobs[jobIndex].booking!.status = status as JobStatus;
+        if (body.rating !== undefined) jobs[jobIndex].booking!.rating = body.rating;
+        if (body.review !== undefined) jobs[jobIndex].booking!.review = body.review;
       }
-      saveJobsFile(jobs);
+      writeSharedJobs(jobs);
       return NextResponse.json({ success: true, job: jobs[jobIndex] });
     }
 
@@ -312,18 +365,32 @@ export async function POST(request: NextRequest) {
         role: 'CREW',
         status: 'ACTIVE',
       };
-      saveJobsFile(jobs);
+      writeSharedJobs(jobs);
       return NextResponse.json({ success: true, job: jobs[jobIndex] });
     }
 
     if (action === 'CLAIM_ACCEPT') {
       const crewId = jobs[jobIndex].claim_requested_by;
       const crew = jobs[jobIndex].claim_requester;
+      const currentJob = jobs[jobIndex];
+      const conflictJob = crewId ? findCrewScheduleConflict(jobs, currentJob, crewId) : undefined;
+
+      if (conflictJob) {
+        return NextResponse.json(
+          {
+            error: `Crew Schedule Conflict: Cannot accept claim. Specialist is already assigned to another active job (${conflictJob.booking?.vehicle_make || 'Vehicle'} [Plate: ${conflictJob.booking?.vehicle_plate || 'N/A'}]) on ${currentJob.booking?.appointment_date} at ${currentJob.booking?.time_slot}.`,
+            code: 'CREW_SCHEDULE_CONFLICT',
+            conflictingJobId: conflictJob.id,
+          },
+          { status: 409 }
+        );
+      }
+
       jobs[jobIndex].assigned_to = crewId || undefined;
       jobs[jobIndex].assignee = crew || undefined;
       jobs[jobIndex].claim_status = 'ACCEPTED';
       jobs[jobIndex].updated_at = new Date().toISOString();
-      saveJobsFile(jobs);
+      writeSharedJobs(jobs);
       return NextResponse.json({ success: true, job: jobs[jobIndex] });
     }
 
@@ -331,18 +398,18 @@ export async function POST(request: NextRequest) {
       jobs[jobIndex].claim_status = 'NONE';
       jobs[jobIndex].claim_requested_by = undefined;
       jobs[jobIndex].claim_requester = undefined;
-      saveJobsFile(jobs);
+      writeSharedJobs(jobs);
       return NextResponse.json({ success: true, job: jobs[jobIndex] });
     }
 
     if (action === 'DELETE_JOB') {
       const filtered = jobs.filter((j) => j.id !== jobId && j.booking_id !== body.bookingId);
-      saveJobsFile(filtered);
+      writeSharedJobs(filtered);
       return NextResponse.json({ success: true, count: filtered.length });
     }
 
     if (action === 'SYNC_ALL' && Array.isArray(body.jobs)) {
-      saveJobsFile(body.jobs);
+      writeSharedJobs(body.jobs);
       return NextResponse.json({ success: true, count: body.jobs.length });
     }
 
