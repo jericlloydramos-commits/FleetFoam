@@ -33,10 +33,11 @@ yarn-error.log*
 .DS_Store
 Thumbs.db
 
-# Local runtime demo cache & test scripts
+# Local runtime demo cache & test/helper scripts
 .data/
 **/.data/
-/scripts/
+/scripts/*
+!scripts/test-suite.js
 supabase/.temp/
 
 # Private Team Presentation Reviewers & Scripts (Do not commit to GitHub)
