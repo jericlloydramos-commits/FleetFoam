@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Header } from '@/components/ui/Header';
 import { StatusBadge } from '@/components/ui/StatusBadge';
-import { Job, JobStatus, Profile, SupportTicket } from '@/lib/types';
+import { Job, JobStatus, Profile, SupportTicket, UserRole } from '@/lib/types';
 import { mockDb, NOTIFICATIONS_CHANGE_EVENT } from '@/lib/supabase';
 import { Sidebar } from '@/components/ui/Sidebar';
 import { RoleGuard } from '@/components/auth/RoleGuard';
@@ -46,6 +46,11 @@ import {
   MessageSquare,
   Send,
   CheckCheck,
+  CalendarClock,
+  Check,
+  Minus,
+  ArrowRight,
+  ExternalLink,
 } from 'lucide-react';
 
 export default function OperationsDashboardPage() {
@@ -73,6 +78,8 @@ export default function OperationsDashboardPage() {
   const [viewMode, setViewMode] = useState<'SPLIT' | 'MAP' | 'MATRIX'>('SPLIT');
   const [deletingJobId, setDeletingJobId] = useState<string | null>(null);
   const [assignmentToast, setAssignmentToast] = useState<string | null>(null);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const [actionTab, setActionTab] = useState<'CLAIMS' | 'UNASSIGNED' | 'REVISIT'>('CLAIMS');
 
   // 15-Second Map Auto-Refresh Interval (Per Sir Kristian's Requirement)
   const [refreshCountdown, setRefreshCountdown] = useState<number>(15);
@@ -136,6 +143,8 @@ export default function OperationsDashboardPage() {
     } else if (activeTab === 'dashboard') {
       setViewMode('SPLIT');
     }
+    // Each focused view starts unfiltered so its list isn't hidden by a leftover status chip
+    setFilterStatus('ALL');
   }, [activeTab]);
 
   const loadData = async () => {
@@ -347,7 +356,9 @@ export default function OperationsDashboardPage() {
 
   // Filtered Jobs List
   const filteredJobs = jobs.filter((job) => {
-    const matchesStatus = filterStatus === 'ALL' || job.status === filterStatus;
+    const matchesStatus =
+      filterStatus === 'ALL' ||
+      (filterStatus === 'UNASSIGNED' ? !job.assigned_to && job.status !== 'CANCELLED' : job.status === filterStatus);
     const matchesZone =
       selectedZone === 'ALL' ||
       job.booking?.zone_ph === selectedZone ||
@@ -369,7 +380,184 @@ export default function OperationsDashboardPage() {
     return matchesStatus && matchesZone && matchesQuery;
   });
 
-  const crewMembers = profiles.filter((p) => p.role === 'CREW' && p.status !== 'INACTIVE');
+  const crewMembers = profiles.filter(
+    (p) =>
+      p.role === 'CREW' &&
+      p.status !== 'INACTIVE' &&
+      p.name !== 'Carl Amil' &&
+      p.name !== 'Jaylord' &&
+      p.email !== 'amil@gmail.com' &&
+      p.email !== 'jaylord@gmail.com'
+  );
+
+  // ---------------------------------------------------------------------------
+  // Focused sidebar views (Today, Scheduling, Delays, Upcoming, RBAC)
+  // ---------------------------------------------------------------------------
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+  // Converts "09:00 AM - 11:00 AM" into minutes since midnight so slots sort correctly (AM before PM)
+  const slotToMinutes = (slot?: string) => {
+    const m = slot?.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (!m) return 0;
+    let hours = parseInt(m[1], 10) % 12;
+    if (m[3].toUpperCase() === 'PM') hours += 12;
+    return hours * 60 + parseInt(m[2], 10);
+  };
+
+  const byAppointment = (a: Job, b: Job) => {
+    const dateA = a.booking?.appointment_date || '';
+    const dateB = b.booking?.appointment_date || '';
+    if (dateA !== dateB) return dateA.localeCompare(dateB);
+    return slotToMinutes(a.booking?.time_slot) - slotToMinutes(b.booking?.time_slot);
+  };
+
+  // Jobs that share the same date + time slot with another active job (FTC-01)
+  const conflictJobIds = new Set(
+    jobs
+      .filter(
+        (j) =>
+          j.booking &&
+          j.status !== 'CANCELLED' &&
+          timeSlotCounts[`${j.booking.appointment_date}_${j.booking.time_slot}`] > 1
+      )
+      .map((j) => j.id)
+  );
+
+  const isOverviewTab = activeTab === 'dashboard' || activeTab === 'map' || activeTab === 'roster';
+  const showMapSection = isOverviewTab && (viewMode === 'SPLIT' || viewMode === 'MAP');
+  const showQueueSection = !isOverviewTab || viewMode === 'SPLIT' || viewMode === 'MATRIX';
+
+  const tabJobs: Job[] = (() => {
+    if (activeTab === 'today') {
+      return filteredJobs.filter((j) => j.booking?.appointment_date === todayStr).sort(byAppointment);
+    }
+    if (activeTab === 'upcoming') {
+      return filteredJobs
+        .filter(
+          (j) =>
+            (j.booking?.appointment_date || '') > todayStr &&
+            j.status !== 'CANCELLED' &&
+            j.status !== 'COMPLETED'
+        )
+        .sort(byAppointment);
+    }
+    if (activeTab === 'delays') {
+      return filteredJobs.filter(
+        (j) =>
+          j.status === 'DELAYED' ||
+          j.status === 'CANCELLED' ||
+          j.status === 'NEEDS_REVISIT' ||
+          conflictJobIds.has(j.id)
+      );
+    }
+    return filteredJobs;
+  })();
+
+  const overviewMeta = {
+    label: 'Dispatch Overview',
+    title: 'Active Dispatch Queue',
+    description: 'Manage assignments, status progression, and cancellation',
+    empty: 'Adjust search terms, zone, or status filters.',
+  };
+  const tabMeta: Record<string, { label: string; title: string; description: string; empty: string }> = {
+    dashboard: overviewMeta,
+    roster: overviewMeta,
+    map: { ...overviewMeta, label: 'Live PH Map' },
+    today: {
+      label: "Today's Appointments",
+      title: "Today's Appointments",
+      description: `${now.toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} • sorted by time slot`,
+      empty: 'No appointments are scheduled for today.',
+    },
+    upcoming: {
+      label: 'Upcoming Bookings',
+      title: 'Upcoming Bookings',
+      description: 'Open appointments after today, soonest first',
+      empty: 'No upcoming bookings after today.',
+    },
+    delays: {
+      label: 'Delays & Cancellations',
+      title: 'Delays, Cancellations & Slot Conflicts',
+      description: 'Jobs marked Delayed, Cancelled, or Needs Revisit, plus double-booked time slots',
+      empty: 'No delays, cancellations, or slot conflicts. All clear!',
+    },
+    scheduling: { ...overviewMeta, label: 'Crew Scheduling' },
+    support: { ...overviewMeta, label: 'Customer Support' },
+    rbac: { ...overviewMeta, label: 'RBAC & Security' },
+  };
+  const currentMeta = tabMeta[activeTab] || overviewMeta;
+
+  // Crew Scheduling (OPS-03) data
+  const openJobs = jobs.filter((j) => j.status !== 'CANCELLED' && j.status !== 'COMPLETED');
+  const unassignedOpenJobs = openJobs.filter((j) => !j.assigned_to).sort(byAppointment);
+  const crewSchedules = crewMembers.map((crew) => ({
+    crew,
+    jobs: openJobs.filter((j) => j.assigned_to === crew.id).sort(byAppointment),
+    completed: jobs.filter((j) => j.assigned_to === crew.id && j.status === 'COMPLETED').length,
+  }));
+  const orphanJobs = openJobs
+    .filter((j) => j.assigned_to && !crewMembers.some((cm) => cm.id === j.assigned_to))
+    .sort(byAppointment);
+
+  // RBAC (AUTH-03) data — mirrors the allowedRoles passed to <RoleGuard> on each page
+  const roleDefs: { key: UserRole; label: string; description: string; color: string }[] = [
+    { key: 'CUSTOMER', label: 'Customer', description: 'Books services and tracks own appointments', color: 'bg-sky-500' },
+    { key: 'CREW', label: 'Crew', description: 'Views assigned jobs and updates field status', color: 'bg-amber-500' },
+    { key: 'OPERATIONS', label: 'Operations', description: 'Full admin: dispatch, support desk, and users', color: 'bg-slate-700' },
+  ];
+  const accessMatrix: { area: string; route: string; roles: UserRole[] }[] = [
+    { area: 'Book a Service', route: '/booking', roles: ['CUSTOMER', 'OPERATIONS'] },
+    { area: 'My Appointments', route: '/appointments', roles: ['CUSTOMER', 'OPERATIONS'] },
+    { area: 'Crew Terminal', route: '/crew', roles: ['CREW', 'OPERATIONS'] },
+    { area: 'Crew Job History', route: '/crew/history', roles: ['CREW', 'OPERATIONS'] },
+    { area: 'Operations Command Hub', route: '/ops', roles: ['OPERATIONS'] },
+  ];
+
+  const renderScheduleRow = (job: Job) => (
+    <div
+      key={job.id}
+      className={`p-3 rounded-xl border bg-white space-y-2 ${
+        conflictJobIds.has(job.id) ? 'border-amber-400' : 'border-slate-200'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-xs font-black text-slate-900 truncate">
+            {job.booking?.vehicle_make} {job.booking?.vehicle_model}
+          </p>
+          <p className="text-[11px] font-mono text-slate-500 truncate">
+            {job.booking?.vehicle_plate} • {job.booking?.service?.name || 'Detailing'}
+          </p>
+        </div>
+        <StatusBadge status={job.status} size="sm" />
+      </div>
+      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+        <Clock size={12} className="text-slate-400 shrink-0" />
+        <span className="truncate">
+          {job.booking?.appointment_date === todayStr ? 'Today' : job.booking?.appointment_date || 'No date'} •{' '}
+          {job.booking?.time_slot || '—'}
+        </span>
+        {conflictJobIds.has(job.id) && (
+          <span className="ml-auto text-[10px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+            CONFLICT
+          </span>
+        )}
+      </div>
+      <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
+        <span className="text-slate-500 font-medium">
+          Specialist: <strong className={job.assigned_to ? 'text-slate-900 font-bold' : 'text-amber-800 font-bold'}>{job.assignee?.name || 'Unassigned'}</strong>
+        </span>
+        <Link
+          href={`/ops/dispatch#job-card-${job.id}`}
+          className="text-sky-600 font-bold hover:underline flex items-center gap-0.5 text-[10px]"
+        >
+          <span>Dispatch</span>
+          <ExternalLink size={10} />
+        </Link>
+      </div>
+    </div>
+  );
 
   return (
     <RoleGuard allowedRoles={['OPERATIONS']}>
@@ -384,7 +572,7 @@ export default function OperationsDashboardPage() {
               <div>
                 <div className="flex items-center gap-2 mb-1">
                   <span className="text-[10px] uppercase font-black tracking-widest text-sky-700 bg-sky-50 px-2 py-0.5 rounded-full border border-sky-200">
-                    OPS-01 Live Monitor
+                    OPS-01 • {currentMeta.label}
                   </span>
                   <span className="w-1 h-1 rounded-full bg-slate-300" />
                   <span className="text-xs text-slate-500 font-bold">Philippines Metro Manila Region (NCR)</span>
@@ -418,67 +606,38 @@ export default function OperationsDashboardPage() {
                   <span>Team &amp; Roster (AUTH-04)</span>
                 </button>
 
-                {/* Customer Support Desk Quick Toggle (Evaluation Item 6) */}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab(activeTab === 'support' ? 'dashboard' : 'support')}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer ${
-                    activeTab === 'support'
-                      ? 'bg-sky-600 text-white ring-2 ring-sky-300'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
-                  }`}
-                  title="Open Customer Support Management Center"
-                >
-                  <Headphones size={15} className={activeTab === 'support' ? 'text-white' : 'text-sky-600'} />
-                  <span>Support Desk</span>
-                  {supportTickets.filter((t) => t.status === 'OPEN').length > 0 && (
-                    <span className="text-[10px] font-black bg-rose-500 text-white px-1.5 py-0.5 rounded-full">
-                      {supportTickets.filter((t) => t.status === 'OPEN').length}
-                    </span>
-                  )}
-                </button>
-
-                {/* View Mode Switcher */}
-                <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-bold border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('SPLIT')}
-                    className={`px-2.5 py-1 rounded-lg transition-all ${
-                      viewMode === 'SPLIT' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-                    }`}
-                  >
-                    Combined
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('MAP')}
-                    className={`px-2.5 py-1 rounded-lg transition-all ${
-                      viewMode === 'MAP' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-                    }`}
-                  >
-                    Map Only
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode('MATRIX')}
-                    className={`px-2.5 py-1 rounded-lg transition-all ${
-                      viewMode === 'MATRIX' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-                    }`}
-                  >
-                    Matrix Only
-                  </button>
-                </div>
-
-                {/* Restart Demo Button */}
-                <button
-                  type="button"
-                  onClick={handleResetDemoData}
-                  className="px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
-                  title="Reset all active dispatches to clean demonstration state for instructors"
-                >
-                  <RotateCcw size={14} className="text-amber-700" />
-                  <span>Restart Demo (3 Clean Orders)</span>
-                </button>
+                {/* View Mode Switcher (only meaningful on the overview / map views) */}
+                {isOverviewTab && (
+                  <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-bold border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('SPLIT')}
+                      className={`px-2.5 py-1 rounded-lg transition-all ${
+                        viewMode === 'SPLIT' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                      }`}
+                    >
+                      Combined
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('MAP')}
+                      className={`px-2.5 py-1 rounded-lg transition-all ${
+                        viewMode === 'MAP' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                      }`}
+                    >
+                      Map Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('MATRIX')}
+                      className={`px-2.5 py-1 rounded-lg transition-all ${
+                        viewMode === 'MATRIX' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                      }`}
+                    >
+                      Matrix Only
+                    </button>
+                  </div>
+                )}
 
                 {/* Refresh Button */}
                 <button
@@ -489,6 +648,74 @@ export default function OperationsDashboardPage() {
                 >
                   <RefreshCw size={15} className={isRefreshing ? 'animate-spin text-sky-600' : ''} />
                 </button>
+
+                {/* More Options Menu (holds quick links & demo tools so they don't crowd the toolbar) */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    id="ops-more-menu-button"
+                    onClick={() => setShowMoreMenu((v) => !v)}
+                    className="p-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 shadow-sm transition-colors cursor-pointer"
+                    title="More options"
+                    aria-haspopup="true"
+                    aria-expanded={showMoreMenu}
+                  >
+                    <SlidersHorizontal size={15} />
+                  </button>
+                  {showMoreMenu && (
+                    <>
+                      <div className="fixed inset-0 z-30" onClick={() => setShowMoreMenu(false)} />
+                      <div className="absolute right-0 top-12 z-40 w-64 bg-white rounded-xl border border-slate-200 shadow-lg shadow-slate-200/80 py-1.5 animate-fadeIn">
+                        <p className="px-3 pt-1 pb-1 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                          Quick Shortcuts
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowMoreMenu(false);
+                            setActiveTab('support');
+                          }}
+                          className="w-full flex items-start gap-2.5 px-3 py-2 text-left hover:bg-sky-50 transition-colors cursor-pointer"
+                        >
+                          <Headphones size={14} className="text-sky-600 mt-0.5 shrink-0" />
+                          <span>
+                            <span className="block text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                              Customer Support Center
+                              {supportTickets.filter((t) => t.status === 'OPEN').length > 0 && (
+                                <span className="text-[9px] font-black bg-rose-500 text-white px-1.5 py-0.5 rounded-full">
+                                  {supportTickets.filter((t) => t.status === 'OPEN').length}
+                                </span>
+                              )}
+                            </span>
+                            <span className="block text-[11px] text-slate-500">Manage inquiries, claims &amp; chat</span>
+                          </span>
+                        </button>
+
+                        <div className="h-px bg-slate-100 my-1" />
+
+                        <p className="px-3 pt-1 pb-1 text-[10px] font-black uppercase tracking-widest text-slate-400">
+                          Demo Tools
+                        </p>
+                        <button
+                          type="button"
+                          id="ops-restart-demo-button"
+                          onClick={() => {
+                            setShowMoreMenu(false);
+                            handleResetDemoData();
+                          }}
+                          className="w-full flex items-start gap-2.5 px-3 py-2 text-left hover:bg-amber-50 transition-colors cursor-pointer"
+                          title="Reset all active dispatches to clean demonstration state for instructors"
+                        >
+                          <RotateCcw size={14} className="text-amber-700 mt-0.5 shrink-0" />
+                          <span>
+                            <span className="block text-xs font-bold text-slate-800">Restart Demo</span>
+                            <span className="block text-[11px] text-slate-500">Reset dispatch data to 3 clean orders</span>
+                          </span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -603,6 +830,24 @@ export default function OperationsDashboardPage() {
                 </div>
               </div>
             </section>
+
+            {/* Live Action Toast (shown on every view) */}
+            {assignmentToast && (
+              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-950 shadow-sm flex items-center justify-between gap-3 animate-fadeIn">
+                <div className="flex items-center gap-3">
+                  <CheckCircle2 size={20} className="text-emerald-600 shrink-0" />
+                  <p className="text-xs font-bold">{assignmentToast}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAssignmentToast(null)}
+                  className="text-emerald-700 hover:text-emerald-900 text-xs font-black p-1"
+                  aria-label="Dismiss notification"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
 
             {activeTab === 'support' ? (
               <section className="space-y-4 animate-fadeIn">
@@ -784,10 +1029,202 @@ export default function OperationsDashboardPage() {
                   )}
                 </div>
               </section>
+            ) : activeTab === 'scheduling' ? (
+              /* ===================== CREW SCHEDULING (OPS-03) ===================== */
+              <section className="space-y-4 animate-fadeIn">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="p-2 rounded-xl bg-amber-50 text-amber-700">
+                      <Users size={20} />
+                    </span>
+                    <div>
+                      <h2 className="text-lg font-black text-slate-900">Crew Scheduling (OPS-03)</h2>
+                      <p className="text-xs text-slate-500 font-medium">
+                        Open workload per crew specialist. Use the dropdowns to assign or reassign jobs.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs font-bold">
+                    <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                      {crewMembers.length} Active Crew
+                    </span>
+                    <span
+                      className={`px-2.5 py-1 rounded-full border ${
+                        unassignedOpenJobs.length > 0
+                          ? 'bg-amber-50 text-amber-800 border-amber-300'
+                          : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      }`}
+                    >
+                      {unassignedOpenJobs.length} Unassigned
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
+                  {/* Unassigned column */}
+                  <div className="stitch-card p-4 bg-amber-50/40 border border-amber-300 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-black text-amber-900 flex items-center gap-1.5">
+                        <Bell size={15} /> Unassigned
+                      </h3>
+                      <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-amber-200 text-amber-900">
+                        {unassignedOpenJobs.length}
+                      </span>
+                    </div>
+                    {unassignedOpenJobs.length === 0 ? (
+                      <p className="text-xs text-amber-800/80 font-medium py-4 text-center">
+                        Every open job has a crew assigned.
+                      </p>
+                    ) : (
+                      unassignedOpenJobs.map(renderScheduleRow)
+                    )}
+                  </div>
+
+                  {/* One column per active crew specialist */}
+                  {crewSchedules.map(({ crew, jobs: crewJobs, completed }) => (
+                    <div key={crew.id} className="stitch-card p-4 bg-white border border-slate-200 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-amber-500 text-white flex items-center justify-center text-xs font-black shrink-0">
+                            {crew.name
+                              .split(' ')
+                              .map((n) => n[0])
+                              .join('')
+                              .slice(0, 2)
+                              .toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="text-sm font-black text-slate-900 truncate">{crew.name}</h3>
+                            <p className="text-[11px] text-slate-500 truncate">{crew.phone || crew.email}</p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <span className="block text-[11px] font-black text-slate-900">{crewJobs.length} open</span>
+                          <span className="block text-[10px] font-bold text-emerald-600">{completed} done</span>
+                        </div>
+                      </div>
+                      {crewJobs.length === 0 ? (
+                        <p className="text-xs text-slate-400 font-medium py-4 text-center border border-dashed border-slate-200 rounded-xl">
+                          Available — no open jobs
+                        </p>
+                      ) : (
+                        crewJobs.map(renderScheduleRow)
+                      )}
+                    </div>
+                  ))}
+
+                  {/* Jobs held by crew accounts that are inactive or no longer listed */}
+                  {orphanJobs.length > 0 && (
+                    <div className="stitch-card p-4 bg-slate-50 border border-slate-300 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-black text-slate-700">Inactive / Unlisted Crew</h3>
+                        <span className="text-[11px] font-black px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                          {orphanJobs.length}
+                        </span>
+                      </div>
+                      {orphanJobs.map(renderScheduleRow)}
+                    </div>
+                  )}
+                </div>
+
+                {crewMembers.length === 0 && (
+                  <div className="p-8 text-center bg-white rounded-2xl border border-dashed border-slate-300">
+                    <Users className="mx-auto text-slate-300 mb-2" size={32} />
+                    <h4 className="text-sm font-bold text-slate-700">No active crew specialists</h4>
+                    <p className="text-xs text-slate-500 mt-1">Add crew accounts from Team &amp; Roster to start scheduling.</p>
+                  </div>
+                )}
+              </section>
+            ) : activeTab === 'rbac' ? (
+              /* ===================== RBAC & SECURITY (AUTH-03) ===================== */
+              <section className="space-y-4 animate-fadeIn">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="p-2 rounded-xl bg-slate-100 text-slate-700">
+                      <ShieldAlert size={20} />
+                    </span>
+                    <div>
+                      <h2 className="text-lg font-black text-slate-900">RBAC &amp; Security (AUTH-03)</h2>
+                      <p className="text-xs text-slate-500 font-medium">
+                        Who can open each part of FleetFoam. Enforced by the RoleGuard component on every protected page.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    id="rbac-manage-users-button"
+                    onClick={() => setShowUserModal(true)}
+                    className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                  >
+                    <Users size={15} />
+                    <span>Manage Users (AUTH-04)</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {roleDefs.map((role) => (
+                    <div key={role.key} className="stitch-card p-5 bg-white border border-slate-200">
+                      <div className="flex items-center justify-between">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black text-white ${role.color}`}>
+                          {role.key}
+                        </span>
+                        <span className="text-2xl font-black text-slate-900">
+                          {profiles.filter((p) => p.role === role.key).length}
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-black text-slate-900 mt-3">{role.label} accounts</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">{role.description}</p>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="stitch-card bg-white border border-slate-200 overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500">
+                      <tr>
+                        <th className="text-left px-4 py-3 font-black">Area</th>
+                        <th className="text-left px-4 py-3 font-black">Route</th>
+                        {roleDefs.map((role) => (
+                          <th key={role.key} className="px-4 py-3 font-black text-center">
+                            {role.label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {accessMatrix.map((row) => (
+                        <tr key={row.route} className="hover:bg-slate-50/60">
+                          <td className="px-4 py-3 font-bold text-slate-800">{row.area}</td>
+                          <td className="px-4 py-3 font-mono text-slate-500">{row.route}</td>
+                          {roleDefs.map((role) => (
+                            <td key={role.key} className="px-4 py-3 text-center">
+                              {row.roles.includes(role.key) ? (
+                                <span
+                                  className="inline-flex w-6 h-6 rounded-full bg-emerald-100 text-emerald-700 items-center justify-center"
+                                  aria-label="Allowed"
+                                >
+                                  <Check size={14} />
+                                </span>
+                              ) : (
+                                <span
+                                  className="inline-flex w-6 h-6 rounded-full bg-slate-100 text-slate-400 items-center justify-center"
+                                  aria-label="Blocked"
+                                >
+                                  <Minus size={14} />
+                                </span>
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
             ) : (
               <>
-                {/* LIVE PHILIPPINES DISPATCH MAP (Shown in SPLIT or MAP mode) */}
-                {(viewMode === 'SPLIT' || viewMode === 'MAP') && (
+                {/* LIVE PHILIPPINES DISPATCH MAP (Overview & Map views only) */}
+                {showMapSection && (
               <section className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
@@ -830,8 +1267,8 @@ export default function OperationsDashboardPage() {
               </section>
             )}
 
-            {/* DISPATCH MATRIX (Shown in SPLIT or MATRIX mode) */}
-            {(viewMode === 'SPLIT' || viewMode === 'MATRIX') && (
+            {/* DISPATCH MATRIX (Overview, Today, Delays, Upcoming) */}
+            {showQueueSection && (
               <section className="space-y-4">
                 {/* Filter Bar with Status Tabs */}
                 <div className="stitch-card p-4 border border-slate-200 flex flex-col sm:flex-row gap-4 items-center justify-between shadow-sm bg-white">
@@ -839,6 +1276,7 @@ export default function OperationsDashboardPage() {
                     <Filter size={15} className="text-slate-400 flex-shrink-0" />
                     {[
                       'ALL',
+                      'UNASSIGNED',
                       'SCHEDULED',
                       'ON_THE_WAY',
                       'ARRIVED',
@@ -864,175 +1302,56 @@ export default function OperationsDashboardPage() {
                   </div>
                 </div>
 
-                {/* Live Assignment Toast Notification */}
-                {assignmentToast && (
-                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-950 shadow-sm flex items-center justify-between gap-3 animate-fadeIn">
-                    <div className="flex items-center gap-3">
-                      <CheckCircle2 size={20} className="text-emerald-600 shrink-0" />
-                      <p className="text-xs font-bold">{assignmentToast}</p>
+                {/* Operations Dispatch Gateway Banner (View-Only Dashboard per Sir Kristian's Requirement) */}
+                <div className="stitch-card p-5 bg-gradient-to-r from-slate-900 via-sky-950 to-slate-900 text-white rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm border border-slate-800">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-11 h-11 rounded-2xl bg-sky-500/20 text-sky-400 border border-sky-400/30 flex items-center justify-center shrink-0">
+                      <Truck size={22} />
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setAssignmentToast(null)}
-                      className="text-emerald-700 hover:text-emerald-900 text-xs font-black p-1"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
-
-                {/* Customer Dissatisfaction / Needs Revisit Alert Banner */}
-                {(() => {
-                  const revisitJobs = jobs.filter((j) => j.status === 'NEEDS_REVISIT');
-                  if (revisitJobs.length === 0) return null;
-                  return (
-                    <div className="p-4 rounded-2xl bg-rose-50 border-2 border-rose-300 text-rose-950 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fadeIn">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-rose-200 text-rose-900 flex items-center justify-center font-bold shrink-0">
-                          <AlertTriangle className="animate-pulse text-rose-700" size={20} />
-                        </div>
-                        <div>
-                          <h4 className="text-xs font-black uppercase tracking-wider text-rose-950">
-                            ⚠️ {revisitJobs.length} Customer Dissatisfaction - Follow-up Revisit Required
-                          </h4>
-                          <p className="text-xs text-rose-800 mt-0.5 font-medium">
-                            Customer inspected the detail and reported issues. Admin action needed: Re-schedule another day for the crew specialist to return and finish the job.
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-black uppercase tracking-widest bg-rose-200 text-rose-900 px-3 py-1 rounded-xl border border-rose-300">
-                        Action Required
-                      </span>
-                    </div>
-                  );
-                })()}
-
-                {/* Pending Crew Claim Requests Alert Banner & Action Desk */}
-                {(() => {
-                  const pendingClaims = jobs.filter(
-                    (j) => j.claim_status === 'PENDING' && !j.assigned_to && j.status !== 'CANCELLED'
-                  );
-                  if (pendingClaims.length === 0) return null;
-                  return (
-                    <div className="space-y-3">
-                      <div className="p-4 rounded-2xl bg-amber-500 text-slate-950 border-2 border-amber-600 shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fadeIn">
-                        <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-2xl bg-slate-950 text-amber-300 flex items-center justify-center font-bold shrink-0">
-                            <Hand size={20} className="animate-bounce" />
-                          </div>
-                          <div>
-                            <h4 className="text-xs font-black uppercase tracking-wider text-slate-950">
-                              ✋ {pendingClaims.length} Crew Claim Request{pendingClaims.length > 1 ? 's' : ''} Pending Review
-                            </h4>
-                            <p className="text-xs font-bold text-slate-900 mt-0.5">
-                              Specialist(s) sent request to claim unassigned appointment(s). Review each request card below to Accept or Deny.
-                            </p>
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-black uppercase tracking-widest bg-slate-950 text-amber-300 px-3 py-1 rounded-xl shadow-xs">
-                          Action Required
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] uppercase font-black tracking-widest text-sky-400 bg-sky-950/80 px-2 py-0.5 rounded-full border border-sky-800">
+                          VIEW-ONLY TELEMETRY
                         </span>
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        <span className="text-xs text-slate-400 font-semibold">Live Operations Overview</span>
                       </div>
-
-                      {/* Immediate Action Desk Cards */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                        {pendingClaims.map((claimJob) => (
-                          <div
-                            key={claimJob.id}
-                            className="p-4 rounded-2xl bg-amber-50/80 border-2 border-amber-400 shadow-sm space-y-3"
-                          >
-                            <div className="flex items-start justify-between">
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="font-mono text-[10px] font-bold text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">
-                                    #{claimJob.id.substring(0, 8)}
-                                  </span>
-                                  <span className="text-[11px] font-bold text-slate-500">
-                                    {claimJob.booking?.service?.name}
-                                  </span>
-                                </div>
-                                <h4 className="text-sm font-black text-slate-900 mt-1">
-                                  {claimJob.booking?.vehicle_make} {claimJob.booking?.vehicle_model}
-                                </h4>
-                                <span className="text-xs font-mono font-bold text-slate-700">
-                                  Plate: {claimJob.booking?.vehicle_plate} &bull; {claimJob.booking?.service_location}
-                                </span>
-                              </div>
-                              <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                                ₱{claimJob.booking?.service?.price?.toLocaleString() || '1,899'} PHP
-                              </span>
-                            </div>
-
-                            <div className="p-2.5 rounded-xl bg-white border border-amber-200 text-xs text-slate-800 flex items-center justify-between">
-                              <span>
-                                Specialist: <strong className="text-slate-950 font-black">{claimJob.claim_requester?.name || 'Field Specialist'}</strong>
-                              </span>
-                              <span className="text-[10px] font-mono text-slate-500">
-                                {claimJob.claim_requested_at
-                                  ? new Date(claimJob.claim_requested_at).toLocaleTimeString([], {
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })
-                                  : 'Just now'}
-                              </span>
-                            </div>
-
-                            <div className="flex items-center gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => handleAcceptClaim(claimJob.id)}
-                                className="flex-1 min-h-[40px] py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                              >
-                                <CheckCircle2 size={15} /> Approve &amp; Assign
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDenyClaim(claimJob.id)}
-                                className="flex-1 min-h-[40px] py-2 px-3 bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 font-black text-xs uppercase tracking-wider rounded-xl shadow-sm flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                              >
-                                <XCircle size={15} /> Decline
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                      <h3 className="text-base font-black text-white mt-1">
+                        Active Dispatch Queue &amp; Crew Assignment
+                      </h3>
+                      <p className="text-xs text-slate-300 font-medium mt-0.5">
+                        This dashboard is strictly for monitoring &amp; analytics (no inline CRUD). To assign crew, approve claims, or override job status, open the dedicated Active Dispatch Queue.
+                      </p>
                     </div>
-                  );
-                })()}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Link
+                      href="/ops/dispatch"
+                      className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow-sm transition-all hover:scale-105 active:scale-95"
+                    >
+                      <Truck size={15} />
+                      <span>Open Active Dispatch Queue ({jobs.filter((j) => j.status !== 'COMPLETED' && j.status !== 'CANCELLED').length})</span>
+                      <ArrowRight size={14} />
+                    </Link>
+                  </div>
+                </div>
 
-                {/* Unassigned Bookings Notification Alert Banner (Event 1) */}
-                {(() => {
-                  const unassignedJobs = jobs.filter((j) => !j.assigned_to && j.status !== 'CANCELLED');
-                  if (unassignedJobs.length === 0) return null;
-                  return (
-                    <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-fadeIn">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-amber-200 text-amber-900 flex items-center justify-center font-bold shrink-0">
-                          <Bell className="animate-bounce" size={20} />
-                        </div>
-                        <div>
-                          <h4 className="text-xs font-black uppercase tracking-wider text-amber-900">
-                            {unassignedJobs.length} New Booking{unassignedJobs.length > 1 ? 's' : ''} Awaiting Crew Assignment
-                          </h4>
-                          <p className="text-xs text-amber-700 mt-0.5">
-                            Customer scheduled a detailing service. Select a crew specialist in the queue below to assign the job and notify the customer.
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-black uppercase tracking-widest bg-amber-200/80 text-amber-900 px-3 py-1 rounded-xl border border-amber-300">
-                        Assignment Required
-                      </span>
-                    </div>
-                  );
-                })()}
-
-                {/* Dispatch Queue Header */}
-                <div className="flex items-center justify-between">
+                {/* Dispatch Queue Header (title changes per sidebar view) */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                   <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                    <Activity className="text-sky-600" /> Active Dispatch Queue ({filteredJobs.length})
+                    {activeTab === 'today' ? (
+                      <Calendar className="text-sky-600" />
+                    ) : activeTab === 'upcoming' ? (
+                      <CalendarClock className="text-sky-600" />
+                    ) : activeTab === 'delays' ? (
+                      <AlertTriangle className="text-rose-600" />
+                    ) : (
+                      <Activity className="text-sky-600" />
+                    )}{' '}
+                    {currentMeta.title} ({tabJobs.length})
                   </h2>
                   <span className="text-xs text-slate-400 font-medium">
-                    Manage assignments, status progression, and cancellation
+                    {currentMeta.description}
                   </span>
                 </div>
 
@@ -1046,15 +1365,15 @@ export default function OperationsDashboardPage() {
                       All previous mock data has been cleared. When new customer accounts book detailing services, their dispatch orders will appear here in real-time ready for crew assignment.
                     </p>
                   </div>
-                ) : filteredJobs.length === 0 ? (
+                ) : tabJobs.length === 0 ? (
                   <div className="stitch-card p-12 text-center border border-slate-200">
                     <Car className="mx-auto text-slate-400 mb-3" size={36} />
                     <h3 className="text-base font-bold text-slate-700">No matching dispatch orders</h3>
-                    <p className="text-xs text-slate-500 mt-1">Adjust search terms, zone, or status filters.</p>
+                    <p className="text-xs text-slate-500 mt-1">{currentMeta.empty}</p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                    {filteredJobs.map((job) => {
+                    {tabJobs.map((job) => {
                       return (
                         <div
                           key={job.id}
@@ -1078,6 +1397,11 @@ export default function OperationsDashboardPage() {
                                 {!job.assigned_to && job.status !== 'CANCELLED' && (
                                   <span className="text-[10px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded-full flex items-center gap-1 animate-pulse">
                                     {job.claim_status === 'PENDING' ? '✋ Claim Requested' : '⚠️ Needs Crew Assignment'}
+                                  </span>
+                                )}
+                                {conflictJobIds.has(job.id) && (
+                                  <span className="text-[10px] font-black text-amber-800 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded-full">
+                                    Slot Conflict (FTC-01)
                                   </span>
                                 )}
                               </div>
@@ -1110,17 +1434,6 @@ export default function OperationsDashboardPage() {
                             </div>
                             <div className="flex items-center gap-2">
                               <StatusBadge status={job.status} size="md" />
-                              {job.status === 'COMPLETED' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteJob(job.id)}
-                                  className="px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 hover:text-rose-900 border border-rose-300 font-bold text-xs flex items-center gap-1 shadow-2xs transition-all cursor-pointer hover:scale-105 active:scale-95"
-                                  title="Clear completed job from active dispatch queue"
-                                >
-                                  <Trash2 size={13} className="text-rose-600" />
-                                  <span>Delete</span>
-                                </button>
-                              )}
                             </div>
                           </div>
 
@@ -1240,142 +1553,33 @@ export default function OperationsDashboardPage() {
                             </div>
                           )}
 
-                          {/* Action Controls & Deletion Footer */}
-                          <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-2.5">
-                            {/* Left Side: Crew Assignment Dropdown OR Pending Crew Request Controls OR Completed Archive Bar */}
-                            <div className="flex-1 min-w-0">
-                              {job.status === 'COMPLETED' ? (
-                                <div className="flex items-center justify-between gap-2 bg-emerald-50/90 border border-emerald-300 px-3 py-1.5 rounded-xl text-xs font-bold text-emerald-950 shadow-2xs">
-                                  <div className="flex items-center gap-1.5 truncate">
-                                    <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
-                                    <span className="truncate text-emerald-900">
-                                      Finished &amp; Approved &bull; {job.assignee?.name || 'Crew Specialist'}
-                                    </span>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteJob(job.id)}
-                                    className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white font-black text-[11px] uppercase tracking-wider rounded-lg shadow-xs flex items-center gap-1 transition-all cursor-pointer hover:scale-105 active:scale-95 shrink-0"
-                                    title="Delete and clear completed job from active dispatch queue"
-                                  >
-                                    <Trash2 size={12} />
-                                    <span>Delete from Queue</span>
-                                  </button>
-                                </div>
-                              ) : job.claim_status === 'PENDING' && !job.assigned_to ? (
-                                <div className="flex items-center justify-between gap-2 bg-amber-50 border-2 border-amber-400 px-3 py-1 rounded-xl shadow-xs animate-fadeIn">
-                                  <div className="flex items-center gap-1.5 text-xs text-amber-950 font-bold min-w-0 truncate">
-                                    <Hand size={14} className="text-amber-600 shrink-0 animate-bounce" />
-                                    <span className="truncate">
-                                      Claim: <strong className="font-black text-slate-900">{job.claim_requester?.name || 'Specialist'}</strong>
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleAcceptClaim(job.id)}
-                                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] uppercase tracking-wider rounded-lg shadow-xs flex items-center gap-1 transition-all cursor-pointer hover:scale-105 active:scale-95"
-                                      title="Approve claim and assign specialist"
-                                    >
-                                      <CheckCircle2 size={13} />
-                                      <span>Approve</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDenyClaim(job.id)}
-                                      className="px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-300 hover:border-rose-400 font-black text-[11px] uppercase tracking-wider rounded-lg shadow-xs flex items-center gap-1 transition-all cursor-pointer hover:scale-105 active:scale-95"
-                                      title="Deny claim and leave unassigned"
-                                    >
-                                      <XCircle size={13} />
-                                      <span>Deny</span>
-                                    </button>
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <UserCheck
-                                    size={16}
-                                    className={
-                                      !job.assigned_to
-                                        ? 'text-amber-600 shrink-0'
-                                        : 'text-slate-500 shrink-0'
-                                    }
-                                  />
-                                  <select
-                                    value={job.assigned_to || ''}
-                                    onChange={(e) => handleCrewAssign(job.id, e.target.value)}
-                                    title="Assign field crew specialist"
-                                    className={`rounded-xl px-2.5 py-1.5 text-xs font-semibold focus:ring-2 focus:ring-sky-500 w-full max-w-[210px] transition-all truncate ${
-                                      !job.assigned_to && job.status !== 'CANCELLED'
-                                        ? 'bg-amber-50 border-2 border-amber-400 text-amber-900 font-bold shadow-xs'
-                                        : 'bg-white border border-slate-300 text-slate-800'
-                                    }`}
-                                  >
-                                    <option value="">-- Assign Crew Van --</option>
-                                    {crewMembers.map((cm) => (
-                                      <option key={cm.id} value={cm.id}>
-                                        {cm.name}
-                                      </option>
-                                    ))}
-                                    {job.assigned_to && !crewMembers.some((cm) => cm.id === job.assigned_to) && (
-                                      <option value={job.assigned_to}>
-                                        {job.assignee?.name || 'Assigned Specialist'}
-                                      </option>
-                                    )}
-                                  </select>
-                                </div>
-                              )}
+                          {/* View-Only Specialist & Status Footer (CRUD interactions moved to /ops/dispatch) */}
+                          <div className="pt-3 border-t border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                            {/* Specialist Read-Only Badge */}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <UserCheck
+                                size={15}
+                                className={job.assigned_to ? 'text-emerald-600 shrink-0' : 'text-slate-400 shrink-0'}
+                              />
+                              <span className="text-xs font-bold text-slate-700 truncate">
+                                Assigned Specialist:{' '}
+                                <strong className={job.assigned_to ? 'text-slate-900 font-black' : 'text-amber-800 font-semibold'}>
+                                  {job.assignee?.name || 'Unassigned (Pending Dispatch)'}
+                                </strong>
+                              </span>
                             </div>
 
-                            {/* Right Side: Compact Status Override, Approval & Delete Button */}
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {/* Approve Booking Button ("Once approved, dili na ma cancel") */}
-                              {!job.is_approved && !job.booking?.is_approved && job.status !== 'CANCELLED' && job.status !== 'COMPLETED' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleApproveBooking(job.id)}
-                                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] uppercase tracking-wider rounded-xl shadow-xs flex items-center gap-1 transition-all cursor-pointer hover:scale-105 active:scale-95 shrink-0"
-                                  title="Approve booking (locks customer cancellation)"
-                                >
-                                  <ShieldCheck size={13} />
-                                  <span>Approve</span>
-                                </button>
-                              )}
-
-                              {/* Status Override Pill */}
-                              <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1 shadow-2xs">
-                                <span className="text-[10px] text-slate-400 font-black uppercase tracking-wider">Status:</span>
-                                <select
-                                  value={job.status}
-                                  onChange={(e) =>
-                                    handleStatusOverride(job.id, e.target.value as JobStatus)
-                                  }
-                                  className="bg-transparent text-slate-900 font-bold text-xs focus:outline-none cursor-pointer max-w-[130px]"
-                                >
-                                  <option value="SCHEDULED">SCHEDULED</option>
-                                  <option value="ON_THE_WAY">ON THE WAY</option>
-                                  <option value="ARRIVED">ARRIVED</option>
-                                  <option value="IN_PROGRESS">IN PROGRESS</option>
-                                  <option value="AWAITING_APPROVAL">AWAIT APPROVAL</option>
-                                  <option value="NEEDS_REVISIT">NEEDS REVISIT</option>
-                                  <option value="COMPLETED" disabled={job.status !== 'COMPLETED'}>
-                                    COMPLETED
-                                  </option>
-                                  <option value="CANCELLED">CANCELLED</option>
-                                  <option value="DELAYED">DELAYED</option>
-                                </select>
-                              </div>
-
-                              {/* Order Deletion Button */}
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteJob(job.id)}
-                                className="p-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 hover:text-rose-700 border border-rose-200 hover:border-rose-300 transition-all cursor-pointer shadow-xs flex items-center justify-center shrink-0"
-                                title="Cancel and delete this dispatch order"
-                                aria-label="Delete order"
+                            {/* View-Only Status & Link to Dispatch Queue */}
+                            <div className="flex items-center gap-2 shrink-0">
+                              <StatusBadge status={job.status} size="sm" />
+                              <Link
+                                href={`/ops/dispatch#job-card-${job.id}`}
+                                className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-sky-50 text-slate-700 hover:text-sky-800 border border-slate-200 hover:border-sky-300 text-xs font-bold flex items-center gap-1.5 transition-all"
+                                title="Open this order in Active Dispatch Queue"
                               >
-                                <Trash2 size={16} />
-                              </button>
+                                <span>Manage in Dispatch</span>
+                                <ExternalLink size={12} className="text-sky-600" />
+                              </Link>
                             </div>
                           </div>
                         </div>
@@ -1402,7 +1606,7 @@ export default function OperationsDashboardPage() {
 
         {/* Re-schedule Follow-up Day Modal */}
         {rescheduleJob && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
             <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-scaleUp">
               {/* Header */}
               <div className="p-5 bg-gradient-to-r from-rose-600 to-rose-700 text-white flex items-center justify-between">
@@ -1540,7 +1744,7 @@ export default function OperationsDashboardPage() {
 
         {/* Log Inbound Support Call / Ticket Modal */}
         {showNewTicketModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
+          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-fadeIn">
             <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-scaleUp">
               <div className="p-5 bg-gradient-to-r from-sky-600 to-sky-700 text-white flex items-center justify-between">
                 <div className="flex items-center gap-2.5">

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { Header } from '@/components/ui/Header';
 import { StatusBadge } from '@/components/ui/StatusBadge';
@@ -101,6 +101,7 @@ export default function CrewTerminalPage() {
   const [claimToast, setClaimToast] = useState<string | null>(null);
   const [claimAcceptedNotice, setClaimAcceptedNotice] = useState<AppNotification | null>(null);
   const [claimDeniedNotice, setClaimDeniedNotice] = useState<AppNotification | null>(null);
+  const userInteractedTabRef = useRef(false);
 
   const loadJobs = useCallback(() => {
     // FR-03 / AC-02.1: Crew members see their assigned jobs (or admin oversees all jobs)
@@ -158,15 +159,28 @@ export default function CrewTerminalPage() {
     }
   };
 
-  // Auto switch tab based on assigned tasks (preserves HISTORY tab if selected)
+  // Set initial default tab on load (ASSIGNED if tasks exist, else AVAILABLE) without blocking user clicks
   useEffect(() => {
-    if (activeTab === 'HISTORY') return;
+    if (userInteractedTabRef.current) return;
     if (jobs.length > 0) {
       setActiveTab('ASSIGNED');
+      userInteractedTabRef.current = true;
     } else if (unassignedJobs.length > 0) {
       setActiveTab('AVAILABLE');
+      userInteractedTabRef.current = true;
     }
-  }, [jobs.length, unassignedJobs.length, activeTab]);
+  }, [jobs.length, unassignedJobs.length]);
+
+  // If the crew finishes all assigned jobs and has 0 active tasks, switch gracefully if they were on ASSIGNED
+  useEffect(() => {
+    if (jobs.length === 0 && activeTab === 'ASSIGNED') {
+      if (unassignedJobs.length > 0) {
+        setActiveTab('AVAILABLE');
+      } else if (completedJobs.length > 0) {
+        setActiveTab('HISTORY');
+      }
+    }
+  }, [jobs.length, activeTab, unassignedJobs.length, completedJobs.length]);
 
   useEffect(() => {
     syncJobs();
@@ -211,7 +225,8 @@ export default function CrewTerminalPage() {
       setTimeout(() => setClaimToast(null), 5000);
       loadJobs();
     } else {
-      alert(res.error || 'Failed to submit claim request');
+      setClaimToast('⚠️ ' + (res.error || 'Failed to submit claim request'));
+      setTimeout(() => setClaimToast(null), 5000);
     }
   };
 
@@ -533,11 +548,14 @@ export default function CrewTerminalPage() {
         )}
 
         {/* Top-Level Terminal Navigation Tabs */}
-        <div className="flex items-center gap-2 bg-slate-900/60 p-1.5 rounded-2xl border border-slate-800 w-full sm:w-fit">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 bg-slate-900/60 p-1.5 rounded-2xl border border-slate-800 w-full sm:w-fit">
           <button
             type="button"
-            onClick={() => setActiveTab('ASSIGNED')}
-            className={`flex-1 sm:flex-none min-h-[46px] px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
+            onClick={() => {
+              userInteractedTabRef.current = true;
+              setActiveTab('ASSIGNED');
+            }}
+            className={`flex-1 sm:flex-none min-h-[46px] px-3 sm:px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer ${
               activeTab === 'ASSIGNED'
                 ? 'bg-amber-400 text-slate-950 shadow-md ring-2 ring-amber-400/40'
                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
@@ -556,8 +574,11 @@ export default function CrewTerminalPage() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('AVAILABLE')}
-            className={`flex-1 sm:flex-none min-h-[46px] px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
+            onClick={() => {
+              userInteractedTabRef.current = true;
+              setActiveTab('AVAILABLE');
+            }}
+            className={`flex-1 sm:flex-none min-h-[46px] px-3 sm:px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer ${
               activeTab === 'AVAILABLE'
                 ? 'bg-amber-400 text-slate-950 shadow-md ring-2 ring-amber-400/40'
                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
@@ -579,8 +600,11 @@ export default function CrewTerminalPage() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('HISTORY')}
-            className={`flex-1 sm:flex-none min-h-[46px] px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-all ${
+            onClick={() => {
+              userInteractedTabRef.current = true;
+              setActiveTab('HISTORY');
+            }}
+            className={`flex-1 sm:flex-none min-h-[46px] px-3 sm:px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5 sm:gap-2 transition-all cursor-pointer ${
               activeTab === 'HISTORY'
                 ? 'bg-amber-400 text-slate-950 shadow-md ring-2 ring-amber-400/40'
                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white'
@@ -637,11 +661,11 @@ export default function CrewTerminalPage() {
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-xl font-black text-white flex items-center gap-2">
-                  <Hand className="text-amber-400" size={20} />
+                <h2 className="text-xl font-black text-slate-900 flex items-center gap-2">
+                  <Hand className="text-amber-600" size={20} />
                   Available Detailing Appointments ({unassignedJobs.length})
                 </h2>
-                <p className="text-xs text-slate-400 font-medium mt-0.5">
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
                   Appointments booked by customers waiting for specialist assignment. Submit a claim to request this job from Operations.
                 </p>
               </div>
@@ -666,7 +690,7 @@ export default function CrewTerminalPage() {
                       loadJobs();
                     }
                   }}
-                  className="px-3 py-1.5 bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-xs font-bold rounded-xl border border-rose-800/80 flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
+                  className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold rounded-xl border border-rose-800 flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
                   title="Resets test data back to clean 3-job demonstration baseline"
                 >
                   <RefreshCw size={13} /> Reset Clean Queue
@@ -674,7 +698,7 @@ export default function CrewTerminalPage() {
                 <button
                   type="button"
                   onClick={loadJobs}
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl border border-slate-700 flex items-center gap-1.5 transition-all cursor-pointer"
+                  className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl border border-slate-800 flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
                 >
                   <RefreshCw size={13} /> Refresh List
                 </button>
@@ -1031,18 +1055,18 @@ export default function CrewTerminalPage() {
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
               <div>
-                <h2 className="text-xl font-black text-white flex items-center gap-2">
-                  <CheckCircle2 className="text-emerald-400" size={20} />
+                <h2 className="text-xl font-black text-slate-900 flex items-center gap-2">
+                  <CheckCircle2 className="text-emerald-600" size={20} />
                   Completed Services &amp; Job History ({completedJobs.length})
                 </h2>
-                <p className="text-xs text-slate-400 font-medium mt-0.5">
+                <p className="text-xs text-slate-600 font-medium mt-0.5">
                   Detailed records of all appointments finished and approved by customers. You can clear past records from your personal view.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={loadJobs}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold rounded-xl border border-slate-700 flex items-center gap-1.5 transition-all cursor-pointer"
+                className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl border border-slate-800 flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
               >
                 <RefreshCw size={13} /> Refresh History
               </button>

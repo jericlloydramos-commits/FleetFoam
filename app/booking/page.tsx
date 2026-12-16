@@ -297,22 +297,22 @@ export default function BookingPage() {
         <main className="flex-1 max-w-5xl mx-auto w-full px-4 sm:px-6 py-6">
         {/* Stitch CUS-01 Customer Hub Sub-Navigation Bar */}
         <header className="w-full bg-white border border-slate-200/80 shadow-xs rounded-2xl mb-5 p-2.5 flex flex-col md:flex-row items-center justify-between gap-3">
-          <div className="flex items-center gap-3 w-full md:w-auto">
-            <div className="flex items-center gap-2 px-3 py-2 bg-sky-50 rounded-xl border border-sky-100">
-              <Car size={18} className="text-sky-600" />
-              <span className="text-sm text-sky-950 font-black tracking-tight">FleetFoam Portal</span>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full md:w-auto">
+            <div className="flex items-center gap-2 px-3 py-2 bg-sky-50 rounded-xl border border-sky-100 shrink-0">
+              <Car size={18} className="text-sky-700" />
+              <span className="text-sm text-sky-950 font-black tracking-tight whitespace-nowrap">FleetFoam Portal</span>
             </div>
             <div className="h-6 w-[1px] bg-slate-200 hidden md:block" />
-            <nav className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+            <nav className="flex flex-wrap items-center gap-1.5 py-0.5">
               <button
                 type="button"
-                className="px-3.5 py-2 rounded-xl bg-slate-900 text-white font-bold text-xs flex items-center gap-2 shadow-sm"
+                className="px-3 py-2 rounded-xl bg-slate-900 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm whitespace-nowrap"
               >
                 <CalendarCheck size={14} /> Book a Detail
               </button>
               <Link
                 href="/appointments"
-                className="px-3.5 py-2 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 font-bold text-xs flex items-center gap-2 transition-all"
+                className="px-3 py-2 rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 font-bold text-xs flex items-center gap-1.5 transition-all whitespace-nowrap"
               >
                 <Calendar size={14} /> My Appointments
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -360,7 +360,7 @@ export default function BookingPage() {
                 setAvailabilityConflict(null);
                 setCurrentStep(4);
               }}
-              className="px-3 py-1.5 rounded-xl bg-sky-600 text-white font-extrabold text-xs flex items-center gap-1.5 hover:bg-sky-700 shadow-xs transition-colors"
+              className="px-3 py-1.5 rounded-xl bg-sky-700 text-white font-extrabold text-xs flex items-center gap-1.5 hover:bg-sky-800 shadow-xs transition-colors"
             >
               <Check size={14} /> Dispatch Valid
             </button>
@@ -418,7 +418,8 @@ export default function BookingPage() {
                         : 'text-slate-400'
                     }`}
                   >
-                    {stepNum}. {title}
+                    <span className="sm:hidden">{stepNum}</span>
+                    <span className="hidden sm:inline">{stepNum}. {title}</span>
                   </span>
                 </div>
               );
@@ -571,7 +572,7 @@ export default function BookingPage() {
                     type="button"
                     onClick={handleDetectLiveGPS}
                     disabled={isDetectingGps}
-                    className="w-full py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer border border-sky-400/30"
+                    className="w-full py-2.5 px-4 rounded-xl bg-sky-700 hover:bg-sky-800 active:bg-sky-900 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer border border-sky-500/30"
                   >
                     {isDetectingGps ? (
                       <Loader2 size={16} className="animate-spin text-white" />
@@ -930,7 +931,7 @@ export default function BookingPage() {
               <div className="flex flex-wrap justify-center gap-3">
                 <Link
                   href="/appointments"
-                  className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs shadow-sm flex items-center gap-1.5"
+                  className="px-5 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-bold text-xs shadow-sm flex items-center gap-1.5"
                 >
                   <CalendarCheck size={14} /> View My Appointments →
                 </Link>
@@ -968,7 +969,7 @@ export default function BookingPage() {
                 type="button"
                 onClick={handleNextStep}
                 disabled={isSubmitting || checkingAvailability}
-                className="px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs transition-all shadow-md flex items-center gap-2"
+                className="px-6 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-bold text-xs transition-all shadow-md flex items-center gap-2"
               >
                 {isSubmitting ? (
                   <span>Saving...</span>

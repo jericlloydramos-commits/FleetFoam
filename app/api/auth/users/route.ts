@@ -3,7 +3,8 @@ import fs from 'fs';
 import path from 'path';
 
 // Shared server-side user registry for cross-browser, cross-profile evaluation
-const DATA_DIR = path.join(process.cwd(), '.data');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = IS_SERVERLESS ? '/tmp/fleetfoam-data' : path.join(process.cwd(), '.data');
 const USERS_FILE = path.join(DATA_DIR, 'registered_users.json');
 
 interface StoredUser {

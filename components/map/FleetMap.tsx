@@ -102,13 +102,14 @@ export default function FleetMap({
   // Initialize Map with 100% Free OpenStreetMap Standard Tiles (No API key, No watermark)
   useEffect(() => {
     let isMounted = true;
+    const containerEl = mapContainerRef.current;
 
     async function initLeaflet() {
-      if (!mapContainerRef.current || mapInstanceRef.current) return;
+      if (!containerEl || mapInstanceRef.current) return;
 
       // Guard against Leaflet container re-initialization in React StrictMode
-      if ((mapContainerRef.current as any)?._leaflet_id) {
-        delete (mapContainerRef.current as any)._leaflet_id;
+      if ((containerEl as any)?._leaflet_id) {
+        delete (containerEl as any)._leaflet_id;
       }
 
       const L = (await import('leaflet')).default;
@@ -156,10 +157,10 @@ export default function FleetMap({
         }
       }
 
-      if (!isMounted || !mapContainerRef.current) return;
+      if (!isMounted || !containerEl) return;
 
       // Center Metro Manila by default, can be zoomed/switched to Mindanao
-      const map = L.map(mapContainerRef.current, {
+      const map = L.map(containerEl, {
         center: [14.5547, 121.04],
         zoom: 12,
         zoomControl: false,
@@ -200,9 +201,9 @@ export default function FleetMap({
         }
         mapInstanceRef.current = null;
       }
-      if (mapContainerRef.current) {
+      if (containerEl) {
         try {
-          delete (mapContainerRef.current as any)._leaflet_id;
+          delete (containerEl as any)._leaflet_id;
         } catch {}
       }
     };
@@ -533,9 +534,9 @@ export default function FleetMap({
   };
 
   return (
-    <div className={`relative w-full rounded-2xl overflow-hidden border border-slate-200 shadow-sm ${className}`}>
+    <div className={`relative isolate w-full rounded-2xl overflow-hidden border border-slate-200 shadow-sm ${className}`}>
       {/* Map Header Overlay */}
-      <div className="absolute top-3 left-3 z-[1000] flex flex-col sm:flex-row items-start sm:items-center gap-2">
+      <div className="absolute top-3 left-3 z-20 flex flex-col sm:flex-row items-start sm:items-center gap-2">
         <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/80 shadow-md flex items-center gap-2 text-xs font-bold text-slate-800">
           <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
           <span>OpenStreetMap Live Dispatch</span>
@@ -552,7 +553,7 @@ export default function FleetMap({
       </div>
 
       {/* Action Controls Overlay (Live GPS, Mindanao, NCR, Recenter) */}
-      <div className="absolute top-3 right-3 z-[1000] flex flex-wrap items-center justify-end gap-1.5">
+      <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5">
         {/* Live GPS Button */}
         <button
           type="button"

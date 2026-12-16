@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { supabase, isMockMode, mockDb, generateUUID } from '@/lib/supabase';
+import { supabase, isMockMode, mockDb } from '@/lib/supabase';
+import { bookingApiSchema } from '@/lib/validations/booking';
+import {
+  upsertSharedJobFromBooking,
+  removeSharedJobByBookingId,
+} from '@/lib/server-jobs-store';
 
 // GET /api/bookings - Fetch all bookings (or filter by customer_id or date)
 export async function GET(request: NextRequest) {
@@ -39,10 +44,24 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// POST /api/bookings - Create new booking with conflict check and validation
+// POST /api/bookings - Create new booking with Zod runtime boundary and conflict check
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    const rawBody = await request.json();
+    const parsed = bookingApiSchema.safeParse(rawBody);
+
+    // 1. Validate required fields at Zod runtime boundary (HTTP 400 Bad Request)
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          error: 'Missing or invalid booking fields: service_id, appointment_date, time_slot, and service_location are mandatory.',
+          code: 'VALIDATION_ERROR',
+          details: parsed.error.flatten().fieldErrors,
+        },
+        { status: 400 }
+      );
+    }
+
     const {
       customer_id,
       customer_phone,
@@ -54,47 +73,41 @@ export async function POST(request: NextRequest) {
       appointment_date,
       time_slot,
       status = 'SCHEDULED',
-    } = body;
-
-    // 1. Validate required fields (Category 1.3: HTTP 400 Bad Request)
-    if (!service_id || !appointment_date || !time_slot || !service_location) {
-      return NextResponse.json(
-        {
-          error: 'Missing required booking fields: service_id, appointment_date, time_slot, and service_location are mandatory.',
-        },
-        { status: 400 }
-      );
-    }
+    } = parsed.data;
 
     // 2. Conflict detection check (Category 1.3: HTTP 409 Conflict)
+    let isConflict = false;
     if (!isMockMode) {
-      const { data: conflicts } = await supabase
-        .from('bookings')
-        .select('id')
-        .eq('appointment_date', appointment_date)
-        .eq('time_slot', time_slot)
-        .neq('status', 'CANCELLED');
+      try {
+        const { data: conflicts, error } = await supabase
+          .from('bookings')
+          .select('id')
+          .eq('appointment_date', appointment_date)
+          .eq('time_slot', time_slot)
+          .neq('status', 'CANCELLED');
 
-      if (conflicts && conflicts.length > 0) {
-        return NextResponse.json(
-          {
-            error: 'Conflict detected: Requested appointment slot is already reserved by another customer.',
-            code: 'FTC-01',
-          },
-          { status: 409 }
-        );
+        if (!error && conflicts && conflicts.length > 0) {
+          isConflict = true;
+        }
+      } catch (err) {
+        console.warn('Supabase conflict check error, falling back to mockDb:', err);
       }
-    } else {
+    }
+    if (!isConflict) {
       const available = mockDb.checkAvailability(appointment_date, time_slot);
       if (!available) {
-        return NextResponse.json(
-          {
-            error: 'Conflict detected: Requested appointment slot is already reserved.',
-            code: 'FTC-01',
-          },
-          { status: 409 }
-        );
+        isConflict = true;
       }
+    }
+
+    if (isConflict) {
+      return NextResponse.json(
+        {
+          error: 'Conflict detected: Requested appointment slot is already reserved by another customer.',
+          code: 'FTC-01',
+        },
+        { status: 409 }
+      );
     }
 
     // 3. Insert into Supabase and/or mockDb
@@ -126,20 +139,29 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Always register with mockDb memory & disk cache for double-booking checks
-    const localSaved = mockDb.addBooking({
-      customer_id: customer_id || 'c1111111-1111-1111-1111-111111111111',
-      service_id,
-      vehicle_make: vehicle_make || 'Toyota',
-      vehicle_model: vehicle_model || 'Fortuner',
-      vehicle_plate: vehicle_plate || 'NBC 1234',
-      service_location,
-      customer_phone: customer_phone || '',
-      appointment_date,
-      time_slot,
-    });
+    // Register with mockDb & shared server cache using the single canonical ID (never re-insert to Supabase)
+    const localSaved = mockDb.addBooking(
+      {
+        customer_id: customer_id || 'c1111111-1111-1111-1111-111111111111',
+        service_id,
+        vehicle_make: vehicle_make || 'Toyota',
+        vehicle_model: vehicle_model || 'Fortuner',
+        vehicle_plate: vehicle_plate || 'NBC 1234',
+        service_location,
+        customer_phone: customer_phone || '',
+        appointment_date,
+        time_slot,
+      },
+      {
+        id: createdBooking?.id,
+        syncToRemote: false,
+      }
+    );
 
-    return NextResponse.json({ success: true, booking: createdBooking || localSaved }, { status: 201 });
+    const savedBooking = createdBooking || localSaved;
+    upsertSharedJobFromBooking(savedBooking);
+
+    return NextResponse.json({ success: true, booking: savedBooking }, { status: 201 });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Invalid JSON payload';
     return NextResponse.json({ error: message }, { status: 400 });
@@ -159,16 +181,22 @@ export async function DELETE(request: NextRequest) {
       );
     }
 
-    // Delete from Supabase
+    // Delete linked jobs and booking from Supabase
     if (!isMockMode) {
-      const { error } = await supabase.from('bookings').delete().eq('id', id);
-      if (error) {
-        console.warn('Supabase delete warning:', error.message);
+      try {
+        await supabase.from('jobs').delete().eq('booking_id', id);
+        const { error } = await supabase.from('bookings').delete().eq('id', id);
+        if (error) {
+          console.warn('Supabase delete warning:', error.message);
+        }
+      } catch (sbErr) {
+        console.warn('Supabase delete error:', sbErr);
       }
     }
 
-    // Also cancel from mockDb and disk store
+    // Also cancel from mockDb and clean shared server jobs store
     mockDb.cancelBooking(id);
+    removeSharedJobByBookingId(id);
 
     return NextResponse.json(
       { success: true, message: `Booking ${id} successfully deleted.` },

@@ -27,12 +27,20 @@ const AUTH_ROUTES = ['/auth/login', '/auth/signup'];
 export function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Read the mock session cookie (set during sign-in in mock mode)
+  // Strip spoofed internal identity headers from untrusted clients
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.delete('x-user-id');
+  requestHeaders.delete('x-user-role');
+
+  // Read the active role session cookie
   const mockSession = request.cookies.get('fleetfoam_role')?.value;
+  if (mockSession) {
+    requestHeaders.set('x-user-role', mockSession);
+  }
 
   // Allow access to auth routes so users can easily switch accounts or re-login
   if (AUTH_ROUTES.some((route) => pathname.startsWith(route))) {
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: requestHeaders } });
   }
 
   // ── Check protected routes ──────────────────────────────────────────────────
@@ -56,7 +64,7 @@ export function middleware(request: NextRequest) {
     }
   }
 
-  return NextResponse.next();
+  return NextResponse.next({ request: { headers: requestHeaders } });
 }
 
 export const config = {
