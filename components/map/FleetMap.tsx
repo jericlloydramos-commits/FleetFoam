@@ -535,40 +535,42 @@ export default function FleetMap({
 
   return (
     <div className={`relative isolate w-full rounded-2xl overflow-hidden border border-slate-200 shadow-sm ${className}`}>
-      {/* Map Header Overlay */}
-      <div className="absolute top-3 left-3 z-20 flex flex-col sm:flex-row items-start sm:items-center gap-2">
-        <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/80 shadow-md flex items-center gap-2 text-xs font-bold text-slate-800">
-          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-          <span>OpenStreetMap Live Dispatch</span>
-          <span className="text-[10px] text-slate-400 font-normal">| {jobs.length} Active Units</span>
+      {/* Combined Responsive Top Overlay Bar (Zero Horizontal Overlap) */}
+      <div className="absolute top-3 left-3 right-3 z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
+        {/* Map Status & GPS Indicator */}
+        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 pointer-events-auto">
+          <div className="bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-200/80 shadow-md flex items-center gap-2 text-xs font-bold text-slate-800">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span>OpenStreetMap Live Dispatch</span>
+            <span className="text-[10px] text-slate-500 font-semibold whitespace-nowrap">| {jobs.length} Active Units</span>
+          </div>
+
+          {/* Live GPS Active Pill */}
+          {userCoords && (
+            <div className="bg-sky-700 text-white px-2.5 py-1 rounded-xl shadow-md text-xs font-black flex items-center gap-1.5 animate-in fade-in">
+              <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+              <span>{userCoords.isMindanao ? '📍 Mindanao Live GPS Active' : '📍 Live GPS Tracking'}</span>
+            </div>
+          )}
         </div>
 
-        {/* Live GPS Active Pill */}
-        {userCoords && (
-          <div className="bg-sky-600 text-white px-2.5 py-1 rounded-xl shadow-md text-xs font-black flex items-center gap-1.5 animate-in fade-in">
-            <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-            <span>{userCoords.isMindanao ? '📍 Mindanao Live GPS Active' : '📍 Live GPS Tracking'}</span>
-          </div>
-        )}
-      </div>
-
-      {/* Action Controls Overlay (Live GPS, Mindanao, NCR, Recenter) */}
-      <div className="absolute top-3 right-3 z-20 flex flex-wrap items-center justify-end gap-1.5">
-        {/* Live GPS Button */}
-        <button
-          type="button"
-          onClick={handleGetLiveGPS}
-          disabled={isLocating}
-          className="bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white px-3 py-2 rounded-xl shadow-md font-extrabold text-xs flex items-center gap-1.5 transition-all cursor-pointer border border-sky-400/30"
-          title="Track your current live device GPS (Mindanao & Nationwide)"
-        >
-          {isLocating ? (
-            <Loader2 size={15} className="animate-spin text-white" />
-          ) : (
-            <Crosshair size={15} className="text-white animate-pulse" />
-          )}
-          <span>{isLocating ? 'Acquiring GPS...' : '📍 My Live GPS'}</span>
-        </button>
+        {/* Action Controls Overlay (Live GPS, Mindanao, NCR, Recenter) */}
+        <div className="flex flex-wrap items-center justify-end gap-1.5 pointer-events-auto">
+          {/* Live GPS Button */}
+          <button
+            type="button"
+            onClick={handleGetLiveGPS}
+            disabled={isLocating}
+            className="bg-sky-700 hover:bg-sky-800 active:bg-sky-900 text-white px-3 py-2 rounded-xl shadow-md font-extrabold text-xs flex items-center gap-1.5 transition-all cursor-pointer border border-sky-500/30"
+            title="Track your current live device GPS (Mindanao & Nationwide)"
+          >
+            {isLocating ? (
+              <Loader2 size={15} className="animate-spin text-white" />
+            ) : (
+              <Crosshair size={15} className="text-white animate-pulse" />
+            )}
+            <span>{isLocating ? 'Acquiring GPS...' : '📍 My Live GPS'}</span>
+          </button>
 
         {/* Quick Fly to Mindanao */}
         <button
@@ -600,6 +602,7 @@ export default function FleetMap({
         >
           <Navigation size={16} />
         </button>
+        </div>
       </div>
 
       {/* Leaflet Map DOM Container */}
