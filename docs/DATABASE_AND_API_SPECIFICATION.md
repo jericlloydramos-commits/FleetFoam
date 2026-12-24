@@ -64,3 +64,11 @@ Field execution tickets assigned to detailing crews.
 ## 3. Failure Scenario Handlers Verified
 * **FTC-01 (Double Booking Conflict):** Validated. Server evaluates overlapping schedules and rejects duplicate booking requests with `HTTP 409 Conflict`.
 * **FTC-02 (Missing Required Information):** Validated. Rejects payloads lacking vehicle plate or service address with `HTTP 400 Bad Request`.
+
+---
+
+## 4. Production Cloud Deployment & Serverless Persistence
+* **Live Production Host:** `https://fleetfoam.vercel.app` (Vercel production build with Supabase environment variables configured across Production/Preview).
+* **Serverless Failover (`lib/server-jobs-store.ts`):** Detects `IS_SERVERLESS` (`VERCEL || AWS_LAMBDA_FUNCTION_NAME`) and routes runtime JSON fallback storage to writable `/tmp/fleetfoam-data` (with read fallback to bundled `.data/shared_jobs.json`).
+* **Zod Boundaries & Canonical Sync (`app/api/bookings/route.ts`):** Enforces `.safeParse()` ingress validation (`HTTP 400 VALIDATION_ERROR`), reuses a single canonical booking UUID (`syncToRemote: false`), and synchronizes deletions across Supabase and shared stores (`DELETE /api/bookings`).
+* **Crew Schedule Conflict Guard (`app/api/jobs/route.ts`):** Rejects same-date/same-slot double assignments for a crew specialist (`findCrewScheduleConflict`, `HTTP 409`).
