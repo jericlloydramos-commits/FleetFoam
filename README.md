@@ -2,7 +2,8 @@
 
 > **Automotive Mobile Precision Detailing & Real-Time Fleet Dispatch Platform**  
 > *Academic Defense & Production-Ready Platform for On-Demand Eco-Friendly Vehicle Detailing*
-
+**Live Production App:** https://fleetfoam.vercel.app
+> 
 [![FleetFoam CI/CD](https://github.com/jericlloydramos-commits/FleetFoam/actions/workflows/ci.yml/badge.svg)](https://github.com/jericlloydramos-commits/FleetFoam/actions)
 [![Next.js](https://img.shields.io/badge/Next.js-14.1.3-black?style=flat-square&logo=next.js)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-blue?style=flat-square&logo=typescript)](https://www.typescriptlang.org/)
