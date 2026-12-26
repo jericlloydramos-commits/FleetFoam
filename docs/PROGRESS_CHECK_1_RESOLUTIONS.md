@@ -11,20 +11,20 @@
 
 | # | Sir Kristian's Requirement | Status | File Location | Line Numbers |
 |---|----------------------------|--------|---------------|--------------|
-| **1** | **`createBooking` Function Definition** | ✅ Complete | [lib/supabase.ts](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/lib/supabase.ts#L1939-L1943) | L1939–1943 |
-| **2** | **Dynamic Services from Supabase** (`useEffect` query) | ✅ Complete | [app/booking/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/booking/page.tsx#L61-L84) | L61–84 |
-| **3** | **Customer Contact Number** (Step 5, DB, Card `tel:`) | ✅ Complete | [app/booking/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/booking/page.tsx#L664-L680) & [app/ops/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/ops/page.tsx#L862-L875) | Booking L664+, Ops L862+ |
-| **4** | **"Once approved, dili na ma cancel"** (Cancellation Lock) | ✅ Complete | [app/appointments/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/appointments/page.tsx#L400-L450) & [lib/supabase.ts](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/lib/supabase.ts#L1740-L1744) | Appt L400+, Supabase L1740+ |
-| **5** | **15-Second Map Auto-Refresh** (`15000ms` Interval) | ✅ Complete | [app/ops/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/ops/page.tsx#L111-L121) | L111–121, L621–625 |
-| **6** | **Customer Support Desk Module** (Queue + Inbound Call Modal) | ✅ Complete | [app/ops/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/ops/page.tsx#L607-L788) & [components/ui/Sidebar.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/components/ui/Sidebar.tsx#L120-L136) | Ops L607–788, L1355–1480 |
-| **QA** | **Automated Testing Suite** (`npm test`) | ✅ 14/14 PASS | [scripts/test-suite.js](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/scripts/test-suite.js) | L1–285 |
+| **1** | **`createBooking` Function Definition** | ✅ Complete | [lib/supabase.ts](../lib/supabase.ts#L1939-L1943) | L1939–1943 |
+| **2** | **Dynamic Services from Supabase** (`useEffect` query) | ✅ Complete | [app/booking/page.tsx](../app/booking/page.tsx#L61-L84) | L61–84 |
+| **3** | **Customer Contact Number** (Step 5, DB, Card `tel:`) | ✅ Complete | [app/booking/page.tsx](../app/booking/page.tsx#L664-L680) & [app/ops/page.tsx](../app/ops/page.tsx#L862-L875) | Booking L664+, Ops L862+ |
+| **4** | **"Once approved, dili na ma cancel"** (Cancellation Lock) | ✅ Complete | [app/appointments/page.tsx](../app/appointments/page.tsx#L400-L450) & [lib/supabase.ts](../lib/supabase.ts#L1740-L1744) | Appt L400+, Supabase L1740+ |
+| **5** | **15-Second Map Auto-Refresh** (`15000ms` Interval) | ✅ Complete | [app/ops/page.tsx](../app/ops/page.tsx#L111-L121) | L111–121, L621–625 |
+| **6** | **Customer Support Desk Module** (Queue + Inbound Call Modal) | ✅ Complete | [app/ops/page.tsx](../app/ops/page.tsx#L607-L788) & [components/ui/Sidebar.tsx](../components/ui/Sidebar.tsx#L120-L136) | Ops L607–788, L1355–1480 |
+| **QA** | **Automated Testing Suite** (`npm test`) | ✅ 14/14 PASS | [scripts/test-suite.js](../scripts/test-suite.js) | L1–285 |
 
 ---
 
 ## Detailed Item Explanations & Defense Snippets
 
 ### Item 1: `createBooking` Function
-- **Location:** [lib/supabase.ts](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/lib/supabase.ts#L1939-L1943)
+- **Location:** [lib/supabase.ts](../lib/supabase.ts#L1939-L1943)
 - **Code:**
 ```typescript
 export async function createBooking(
@@ -39,7 +39,7 @@ export async function createBooking(
 ---
 
 ### Item 2: Dynamic Services from Supabase
-- **Location:** [app/booking/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/booking/page.tsx#L61-L84)
+- **Location:** [app/booking/page.tsx](../app/booking/page.tsx#L61-L84)
 - **Code:**
 ```typescript
 useEffect(() => {
@@ -75,8 +75,8 @@ useEffect(() => {
 ---
 
 ### Item 3: Customer Contact Phone Number
-- **Database / Types:** `customer_phone?: string;` added to `Booking` & `Job` in [lib/types/index.ts](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/lib/types/index.ts#L44).
-- **Booking Flow UI:** Step 5 Contact Details has a required input for `customerPhone` in [app/booking/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/booking/page.tsx#L664-L680).
+- **Database / Types:** `customer_phone?: string;` added to `Booking` & `Job` in [lib/types/index.ts](../lib/types/index.ts#L44).
+- **Booking Flow UI:** Step 5 Contact Details has a required input for `customerPhone` in [app/booking/page.tsx](../app/booking/page.tsx#L664-L680).
 - **Review & Receipt:** Displayed in Step 6 (Order Review) and Step 7 (Confirmation Receipt).
 - **Operations & Crew UI:** Direct `tel:` link on dispatch cards:
 ```tsx
@@ -92,14 +92,14 @@ useEffect(() => {
 ---
 
 ### Item 4: "Once approved, dili na ma cancel"
-- **Backend Guard:** In [lib/supabase.ts](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/lib/supabase.ts#L1740-L1744):
+- **Backend Guard:** In [lib/supabase.ts](../lib/supabase.ts#L1740-L1744):
 ```typescript
 if (mockBookings[bookingIndex].is_approved) {
   console.warn(`[CANCELLATION LOCKED] Booking ${bookingId} has already been approved by Operations.`);
   return false;
 }
 ```
-- **Customer UI Enforcement:** In [app/appointments/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/appointments/page.tsx#L400-L450):
+- **Customer UI Enforcement:** In [app/appointments/page.tsx](../app/appointments/page.tsx#L400-L450):
   - When `isApprovedByOps` (`is_approved === true || hasAssignee`), the "Cancel Appointment" button is **disabled and locked** with a badge:
     `🔒 Approved by Operations • Cancellation Locked`
   - Clicking is disabled, and `handleCancelBooking` checks `if (isApprovedByOps) { alert('Locked'); return; }`.
@@ -107,7 +107,7 @@ if (mockBookings[bookingIndex].is_approved) {
 ---
 
 ### Item 5: 15-Second Map Auto-Refresh Interval
-- **Location:** [app/ops/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/ops/page.tsx#L111-L121)
+- **Location:** [app/ops/page.tsx](../app/ops/page.tsx#L111-L121)
 - **Countdown Timer:**
 ```typescript
 const timer = setInterval(() => {
@@ -132,8 +132,8 @@ const timer = setInterval(() => {
 
 ### Item 6: Customer Support Desk Module (CS-01)
 - **Location:**
-  - Sidebar: [components/ui/Sidebar.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/components/ui/Sidebar.tsx#L120-L136) (`Customer Support (CS-01)`)
-  - Ops Dashboard View: [app/ops/page.tsx](file:///c:/Users/Earlstephen/Documents/EARL%20ACAD%20FILES/MY%20COLLEGE%20JOURNEY%20SUBJ/BSIT%20-%204/FIRST%20SEM%20SUBJ%20%282026-2027%29/IT%20Prof%20Elec5%20IT%20Professional%20Electve%205/CODE/app/ops/page.tsx#L607-L788)
+  - Sidebar: [components/ui/Sidebar.tsx](../components/ui/Sidebar.tsx#L120-L136) (`Customer Support (CS-01)`)
+  - Ops Dashboard View: [app/ops/page.tsx](../app/ops/page.tsx#L607-L788)
 - **Features:**
   1. Live ticket queue with status tabs: **All**, **Open**, **In Progress**, **Resolved**.
   2. Quick actions: **Start Working**, **Resolve Ticket**, **Reopen**, and **Direct Call** (`tel:`).

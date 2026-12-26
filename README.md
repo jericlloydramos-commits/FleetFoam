@@ -103,7 +103,7 @@ npm run lint
 # TypeScript Strict Typecheck (0 errors)
 npx tsc --noEmit
 
-# Production Build Check (All 13 routes optimized)
+# Production Build Check (All 18 routes optimized)
 npm run build
 ```
 
@@ -120,13 +120,19 @@ FleetFoam/
 │   ├── appointments/                # FR-06 Customer Appointments & Strict Approval Gate
 │   ├── auth/                        # AUTH-01 Login with QA Pills, AUTH-02 Signup
 │   ├── booking/                     # FR-01 7-Step Booking Wizard
-│   ├── crew/                        # FR-03 & FR-04 Crew Field Console & Claim Requests
-│   ├── ops/                         # FR-05 Operations Dispatch Center & Claim Approvals
+│   ├── crew/                        # FR-03 & FR-04 Crew Field Console, History & Claim Requests
+│   ├── ops/
+│   │   ├── page.tsx                 # FR-05 Operations View-Only Telemetry Hub
+│   │   └── dispatch/                # DISPATCH-01 Active Dispatch Queue & Assignment
+│   ├── error.tsx                    # App Route Error Boundary
 │   └── unauthorized/                # AUTH-03 Access Denied Guard
 ├── components/
 │   ├── admin/UserManagementModal    # Supabase User CRUD Modal
 │   ├── auth/RoleGuard               # Client-Side Security Guard
+│   ├── map/FleetMap                 # Live Leaflet OpenStreetMap Dispatch Overlay
 │   ├── map/PhilippinesDispatchMap   # Dispatch Visualizer & Regional Filters
+│   ├── ui/Header                    # Portal Top Navigation & Mobile Responsive Header
+│   ├── ui/Sidebar                   # Role Navigation & Support Queue Links
 │   └── ui/StatusBadge               # NFR-02 WCAG 2.1 AA Compliant Badges
 ├── docs/                            # SRS, Test Cases, Client Brief & QA Bug Log
 ├── lib/
@@ -143,6 +149,6 @@ FleetFoam/
 ## 👥 FleetFoam Project Team (Group 8)
 
 * **Samson, Marriane Angel** — *Project Manager*
-* **Señoran, Earlstephen (@zxstto)** — *Frontend Specialist*
+* **Señoran, Earlstephen (@zxsttto)** — *Frontend Specialist*
 * **Sapinoso, Michael** — *Backend & Database Engineer*
 * **Ramos, Jeric Lloyd (@jericlloydramos-commits)** — *QA / DevOps Lead*
