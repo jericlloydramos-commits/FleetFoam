@@ -91,8 +91,25 @@ const STORAGE_KEY_JOBS = 'fleetfoam_mock_jobs_v4';
 const STORAGE_KEY_PROFILES = 'fleetfoam_mock_profiles_v5';
 const STORAGE_KEY_NOTIFICATIONS = 'fleetfoam_notifications_v2';
 const STORAGE_KEY_TICKETS = 'fleetfoam_support_tickets_v1';
+const STORAGE_KEY_DELETED_IDS = 'fleetfoam_deleted_ids_v1';
 
 let mockNotifications: AppNotification[] = [];
+let deletedRecordIds: string[] = [];
+
+function recordDeletedIds(ids: Array<string | undefined | null>) {
+  for (const id of ids) {
+    if (id && !deletedRecordIds.includes(id)) {
+      deletedRecordIds.push(id);
+    }
+  }
+}
+
+function isRecordDeleted(id?: string | null, bookingId?: string | null): boolean {
+  if (id && deletedRecordIds.includes(id)) return true;
+  if (bookingId && deletedRecordIds.includes(bookingId)) return true;
+  if (bookingId && deletedRecordIds.includes(`job-${bookingId.substring(0, 8)}`)) return true;
+  return false;
+}
 
 // Initial Customer Support Tickets (Pre-loaded for presentation & review)
 let mockSupportTickets: SupportTicket[] = [
@@ -163,6 +180,14 @@ function loadStoredData() {
       localStorage.removeItem('fleetfoam_notifications_v1');
       // preserved user storage
 
+      const storedDeletedIds = localStorage.getItem(STORAGE_KEY_DELETED_IDS);
+      if (storedDeletedIds) {
+        const parsed = JSON.parse(storedDeletedIds);
+        if (Array.isArray(parsed)) {
+          deletedRecordIds = parsed;
+        }
+      }
+
       const storedProfiles = localStorage.getItem(STORAGE_KEY_PROFILES);
       if (storedProfiles) {
         const parsed = JSON.parse(storedProfiles);
@@ -180,14 +205,16 @@ function loadStoredData() {
       if (storedBookings) {
         const parsed = JSON.parse(storedBookings);
         if (Array.isArray(parsed)) {
-          mockBookings = parsed;
+          mockBookings = parsed.filter((b) => !isRecordDeleted(b?.id));
         }
       }
       const storedJobs = localStorage.getItem(STORAGE_KEY_JOBS);
       if (storedJobs) {
         const parsed = JSON.parse(storedJobs);
         if (Array.isArray(parsed)) {
-          mockJobs = parsed.map((job) => {
+          mockJobs = parsed
+            .filter((job) => !isRecordDeleted(job?.id, job?.booking_id))
+            .map((job) => {
             if (job.assignee?.name === 'Carl Amil' || job.assigned_to === '32251872-73cb-47ee-8274-ae076bbfa924') {
               return {
                 ...job,
@@ -244,6 +271,7 @@ function persistStoredData() {
       localStorage.setItem(STORAGE_KEY_JOBS, JSON.stringify(mockJobs));
       localStorage.setItem(STORAGE_KEY_NOTIFICATIONS, JSON.stringify(mockNotifications));
       localStorage.setItem(STORAGE_KEY_TICKETS, JSON.stringify(mockSupportTickets));
+      localStorage.setItem(STORAGE_KEY_DELETED_IDS, JSON.stringify(deletedRecordIds));
     } catch {
       // Ignore write errors
     }
@@ -309,126 +337,128 @@ export const mockDb = {
     return [...mockBookings];
   },
 
-  // FR-06 / CUS-09: Filter bookings with deep job-synchronization & customer matching
+  // FR-06 / CUS-09: Filter bookings with deep job-synchronization & strict customer isolation
   getBookingsByCustomerId: (customerId: string, role?: string, email?: string): Booking[] => {
     loadStoredData();
     if (role === 'OPERATIONS') {
-      return [...mockBookings];
+      return mockBookings.filter((b) => !isRecordDeleted(b.id));
     }
 
-    // 1. Ensure all bookings from mockJobs are synchronized into mockBookings
+    // 1. Ensure all non-deleted bookings from mockJobs are synchronized into mockBookings
     mockJobs.forEach((job) => {
+      if (isRecordDeleted(job.id, job.booking_id)) return;
       if (job.booking) {
-        const existingIdx = mockBookings.findIndex((b) => b.id === job.booking_id || b.id === job.booking?.id);
+        const targetId = job.booking_id || job.booking.id;
+        if (isRecordDeleted(targetId)) return;
+        const existingIdx = mockBookings.findIndex((b) => b.id === targetId);
         if (existingIdx !== -1) {
-          // Synchronize status and approval with latest job dispatch state
+          const prev = mockBookings[existingIdx];
           mockBookings[existingIdx] = {
-            ...mockBookings[existingIdx],
+            ...prev,
             ...job.booking,
-            status: job.status || mockBookings[existingIdx].status,
-            is_approved: job.is_approved !== undefined ? job.is_approved : mockBookings[existingIdx].is_approved,
+            status: job.status || prev.status,
+            is_approved: job.is_approved !== undefined ? job.is_approved : prev.is_approved,
+            rating: job.rating ?? job.booking.rating ?? prev.rating,
+            review: job.review ?? job.booking.review ?? prev.review,
+            rated_at: job.rated_at ?? job.booking.rated_at ?? prev.rated_at,
+            customer_feedback: job.customer_feedback ?? job.booking.customer_feedback ?? prev.customer_feedback,
           };
         } else {
           mockBookings.unshift({
             ...job.booking,
-            id: job.booking_id || job.booking.id,
+            id: targetId,
             status: job.status,
             is_approved: job.is_approved,
+            rating: job.rating ?? job.booking.rating,
+            review: job.review ?? job.booking.review,
+            rated_at: job.rated_at ?? job.booking.rated_at,
+            customer_feedback: job.customer_feedback ?? job.booking.customer_feedback,
           });
         }
       }
     });
 
-    const activeProfile = mockProfiles.find((p) => (customerId && p.id === customerId) || (email && p.email?.toLowerCase() === email.toLowerCase()));
+    const activeProfile = mockProfiles.find(
+      (p) => (customerId && p.id === customerId) || (email && p.email?.toLowerCase() === email.toLowerCase())
+    );
     const normEmail = email?.trim().toLowerCase();
     const cleanPhone = activeProfile?.phone?.replace(/\D/g, '');
+    const isEarlAccount =
+      customerId === 'bcf9a5cd-ae4a-4808-9656-a6b72f4b9b2e' ||
+      customerId === '5d04c0f9-8761-4426-91a3-e5c6f0c78767' ||
+      normEmail === 'earl@gmail.com' ||
+      normEmail === 'e@gmail.com' ||
+      Boolean(activeProfile?.name?.toLowerCase().includes('earl'));
 
-    // 2. Filter bookings matching customer ID, email, profile name, phone, or related notifications
-    let matched = mockBookings.filter((b) => {
-      // Direct ID match (with Earl demo ID aliases)
-      if (customerId && (b.customer_id === customerId || (customerId === 'bcf9a5cd-ae4a-4808-9656-a6b72f4b9b2e' && b.customer_id === '5d04c0f9-8761-4426-91a3-e5c6f0c78767'))) return true;
-      // Direct Email match (with earl@gmail.com / e@gmail.com aliases)
-      if (normEmail && (b.customer_email?.trim().toLowerCase() === normEmail || (normEmail === 'earl@gmail.com' && b.customer_email?.trim().toLowerCase() === 'e@gmail.com'))) return true;
-      // Phone match (e.g. +639515983221 entered in booking vs customer profile)
-      if (cleanPhone && b.customer_phone && b.customer_phone.replace(/\D/g, '').endsWith(cleanPhone.slice(-7))) return true;
-      // Customer full name match (handles Earlstephen variations)
-      if (activeProfile?.name && (
-        b.customer_name?.trim().toLowerCase() === activeProfile.name.trim().toLowerCase() ||
-        (activeProfile.name.toLowerCase().includes('earl') && b.customer_name?.toLowerCase().includes('earl'))
-      )) return true;
-      // Referenced in an unread customer notification for this user
+    // 2. Strictly filter bookings belonging to THIS signed-in customer
+    const matched = mockBookings.filter((b) => {
+      if (isRecordDeleted(b.id)) return false;
+
+      // Direct customer ID match (with Earl demo ID aliases only for Earl's account)
+      if (customerId) {
+        if (b.customer_id === customerId) return true;
+        if (
+          isEarlAccount &&
+          (b.customer_id === 'bcf9a5cd-ae4a-4808-9656-a6b72f4b9b2e' ||
+            b.customer_id === '5d04c0f9-8761-4426-91a3-e5c6f0c78767')
+        ) {
+          return true;
+        }
+      }
+
+      // Direct Email match (with earl@gmail.com / e@gmail.com alias only for Earl)
+      const bEmail = b.customer_email?.trim().toLowerCase();
+      if (normEmail && bEmail) {
+        if (bEmail === normEmail) return true;
+        if (isEarlAccount && (bEmail === 'earl@gmail.com' || bEmail === 'e@gmail.com')) {
+          return true;
+        }
+      }
+
+      // Phone fallback ONLY when booking is unassigned to a different customer_id
+      if (
+        cleanPhone &&
+        cleanPhone.length >= 7 &&
+        b.customer_phone &&
+        (!b.customer_id || !customerId || b.customer_id === customerId) &&
+        b.customer_phone.replace(/\D/g, '').endsWith(cleanPhone.slice(-7))
+      ) {
+        return true;
+      }
+
+      // Customer name match for Earl variations only
+      if (
+        isEarlAccount &&
+        activeProfile?.name &&
+        b.customer_name?.toLowerCase().includes('earl')
+      ) {
+        return true;
+      }
+
+      // Referenced in a customer notification specifically addressed to this user
       const hasRelatedNotif = mockNotifications.some(
         (n) =>
-          ((customerId && n.recipient_user_id === customerId) || (normEmail && n.recipient_email?.toLowerCase() === normEmail)) &&
+          ((customerId && n.recipient_user_id === customerId) ||
+            (normEmail && n.recipient_email?.toLowerCase() === normEmail)) &&
           (n.booking_id === b.id || mockJobs.some((j) => j.id === n.job_id && j.booking_id === b.id))
       );
       if (hasRelatedNotif) return true;
+
       return false;
     });
 
-    // Ensure any job currently awaiting approval is included so customer can inspect and approve it
-    mockJobs.forEach((job) => {
-      if (job.status === 'AWAITING_APPROVAL' && job.booking) {
-        const alreadyIn = matched.some((b) => b.id === job.booking_id || b.id === job.booking?.id);
-        if (!alreadyIn) {
-          const isEarl = normEmail?.includes('earl') || activeProfile?.name?.toLowerCase().includes('earl');
-          const jobMatchesEarl = job.booking.customer_name?.toLowerCase().includes('earl') || job.booking.customer_email?.includes('earl') || job.booking.customer_email === 'e@gmail.com';
-          if (isEarl || jobMatchesEarl || matched.length === 0) {
-            matched.unshift({
-              ...job.booking,
-              id: job.booking_id || job.booking.id,
-              status: 'AWAITING_APPROVAL',
-            });
-          }
-        }
-      }
+    // Sort newest first so newly scheduled bookings appear immediately at the top
+    matched.sort((a, b) => {
+      const tA = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tB = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return tB - tA;
     });
-
-    // 3. Demo / Evaluation Resilience Fallback:
-    // If the customer has no strictly filtered bookings, check for any active jobs in progress or awaiting customer approval.
-    // In live instructor presentations, customer approval should NEVER disappear due to testing across demo accounts.
-    if (matched.length === 0) {
-      const activeOrAwaitingJobs = mockJobs.filter(
-        (j) =>
-          j.status === 'AWAITING_APPROVAL' ||
-          j.status === 'IN_PROGRESS' ||
-          j.status === 'ARRIVED' ||
-          j.status === 'ON_THE_WAY' ||
-          j.status === 'NEEDS_REVISIT' ||
-          j.status === 'SCHEDULED'
-      );
-      if (activeOrAwaitingJobs.length > 0) {
-        matched = activeOrAwaitingJobs.map((j) => {
-          const b = j.booking || mockBookings.find((mb) => mb.id === j.booking_id);
-          return {
-            ...(b || {
-              id: j.booking_id || j.id,
-              customer_id: customerId,
-              customer_name: activeProfile?.name || 'Customer',
-              customer_email: email || 'customer@fleetfoam.com',
-              customer_phone: activeProfile?.phone || '+63 917 890 0003',
-              service_id: j.booking?.service_id || '11111111-1111-1111-1111-111111111111',
-              vehicle_make: j.booking?.vehicle_make || 'Toyota',
-              vehicle_model: j.booking?.vehicle_model || 'Fortuner',
-              vehicle_plate: j.booking?.vehicle_plate || 'HHNU-843',
-              service_location: j.booking?.service_location || 'BGC, Taguig City, Metro Manila',
-              appointment_date: j.booking?.appointment_date || '2026-09-14',
-              time_slot: j.booking?.time_slot || '09:30 AM - 11:00 AM',
-              created_at: j.created_at || new Date().toISOString(),
-              service: j.booking?.service || mockServices[0],
-            }),
-            status: j.status,
-            is_approved: j.is_approved,
-          } as Booking;
-        });
-      }
-    }
 
     return matched;
   },
 
   // Live Sync Bookings from Supabase for a specific customer or fleet dispatcher
-  syncBookingsFromSupabase: async (customerId?: string, role?: string): Promise<Booking[]> => {
+  syncBookingsFromSupabase: async (customerId?: string, role?: string, email?: string): Promise<Booking[]> => {
     loadStoredData();
     if (!isMockMode) {
       try {
@@ -445,7 +475,16 @@ export const mockDb = {
         const { data: dbBookings, error } = await query;
         if (dbBookings && !error) {
           dbBookings.forEach((sbB: Booking) => {
+            if (isRecordDeleted(sbB.id)) return;
             const existingIdx = mockBookings.findIndex((b) => b.id === sbB.id);
+            const prev = existingIdx !== -1 ? mockBookings[existingIdx] : undefined;
+
+            const shouldPreserveLocalStatus =
+              prev &&
+              ((prev.status === 'AWAITING_APPROVAL' || prev.status === 'NEEDS_REVISIT') &&
+                sbB.status !== 'COMPLETED' &&
+                sbB.status !== 'CANCELLED');
+
             const bookingObj: Booking = {
               id: sbB.id,
               customer_id: sbB.customer_id,
@@ -456,28 +495,21 @@ export const mockDb = {
               service_location: sbB.service_location,
               appointment_date: sbB.appointment_date,
               time_slot: sbB.time_slot,
-              status: sbB.status,
+              customer_phone: sbB.customer_phone ?? prev?.customer_phone,
+              status: shouldPreserveLocalStatus ? prev!.status : sbB.status,
               created_at: sbB.created_at,
-              service: sbB.service || mockServices.find((s) => s.id === sbB.service_id),
-              rating: sbB.rating,
-              review: sbB.review,
-              rated_at: sbB.rated_at,
-              customer_feedback: sbB.customer_feedback,
-              revisit_date: sbB.revisit_date,
-              revisit_time_slot: sbB.revisit_time_slot,
-              revisit_count: sbB.revisit_count,
+              service: sbB.service || prev?.service || mockServices.find((s) => s.id === sbB.service_id),
+              rating: sbB.rating ?? prev?.rating,
+              review: sbB.review ?? prev?.review,
+              rated_at: sbB.rated_at ?? prev?.rated_at,
+              customer_feedback: sbB.customer_feedback ?? prev?.customer_feedback,
+              is_approved: sbB.is_approved ?? prev?.is_approved,
+              revisit_date: sbB.revisit_date ?? prev?.revisit_date,
+              revisit_time_slot: sbB.revisit_time_slot ?? prev?.revisit_time_slot,
+              revisit_count: sbB.revisit_count ?? prev?.revisit_count,
             };
             if (existingIdx !== -1) {
-              // Preserve advanced local status (AWAITING_APPROVAL or NEEDS_REVISIT)
-              // if Supabase DB has not yet applied the enum migration and still returns IN_PROGRESS
-              if (
-                (mockBookings[existingIdx].status === 'AWAITING_APPROVAL' ||
-                 mockBookings[existingIdx].status === 'NEEDS_REVISIT') &&
-                bookingObj.status === 'IN_PROGRESS'
-              ) {
-                bookingObj.status = mockBookings[existingIdx].status;
-              }
-              mockBookings[existingIdx] = { ...mockBookings[existingIdx], ...bookingObj };
+              mockBookings[existingIdx] = { ...prev, ...bookingObj };
             } else {
               mockBookings.unshift(bookingObj);
             }
@@ -488,12 +520,12 @@ export const mockDb = {
         console.warn('Supabase syncBookingsFromSupabase error:', err);
       }
     }
-    return mockDb.getBookingsByCustomerId(customerId || '', role);
+    return mockDb.getBookingsByCustomerId(customerId || '', role, email);
   },
 
   getJobs: () => {
     loadStoredData();
-    return [...mockJobs];
+    return mockJobs.filter((j) => !isRecordDeleted(j.id, j.booking_id));
   },
 
   checkAvailability: (date: string, timeSlot: string): boolean => {
@@ -518,16 +550,23 @@ export const mockDb = {
       );
     }
     if (role === 'CUSTOMER') {
-      return mockNotifications.filter(
-        (n) =>
-          (userId && n.recipient_user_id === userId) ||
-          (email && n.recipient_email?.toLowerCase() === email.toLowerCase()) ||
-          (n.recipient_role === 'CUSTOMER' &&
-            (!n.recipient_user_id ||
-             n.recipient_user_id === 'c1111111-1111-1111-1111-111111111111' ||
-             n.recipient_user_id === 'a1111111-1111-1111-1111-111111111111' ||
-             n.type === 'SERVICE_AWAITING_APPROVAL'))
-      );
+      const normEmail = email?.trim().toLowerCase();
+      return mockNotifications.filter((n) => {
+        if (n.booking_id && isRecordDeleted(n.booking_id)) return false;
+        if (n.job_id && isRecordDeleted(n.job_id)) return false;
+        if (userId && n.recipient_user_id === userId) return true;
+        if (normEmail && n.recipient_email?.toLowerCase() === normEmail) return true;
+        // Legacy demo customer ID alias for Alex Mercer only
+        if (
+          userId === 'c1111111-1111-1111-1111-111111111111' &&
+          n.recipient_user_id === 'a1111111-1111-1111-1111-111111111111' &&
+          !n.recipient_email
+        ) {
+          return true;
+        }
+        // Only allow truly untargeted broadcast customer notifications
+        return n.recipient_role === 'CUSTOMER' && !n.recipient_user_id && !n.recipient_email;
+      });
     }
     return [...mockNotifications];
   },
@@ -1190,27 +1229,20 @@ export const mockDb = {
     loadStoredData();
     let jobIndex = mockJobs.findIndex((j) => j.id === jobId || j.booking_id === jobId);
     if (jobIndex === -1) {
-      // Fallback: check if there is an awaiting approval job in mockJobs
-      const awaitingIdx = mockJobs.findIndex((j) => j.status === 'AWAITING_APPROVAL');
-      if (awaitingIdx !== -1) {
-        jobIndex = awaitingIdx;
-        jobId = mockJobs[jobIndex].id;
+      const bookingIdx = mockBookings.findIndex((b) => b.id === jobId);
+      if (bookingIdx !== -1) {
+        const newJob: Job = {
+          id: generateUUID(),
+          booking_id: mockBookings[bookingIdx].id,
+          booking: mockBookings[bookingIdx],
+          status: 'COMPLETED',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        mockJobs.unshift(newJob);
+        jobIndex = 0;
       } else {
-        const bookingIdx = mockBookings.findIndex((b) => b.id === jobId);
-        if (bookingIdx !== -1) {
-          const newJob: Job = {
-            id: generateUUID(),
-            booking_id: mockBookings[bookingIdx].id,
-            booking: mockBookings[bookingIdx],
-            status: 'COMPLETED',
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          };
-          mockJobs.unshift(newJob);
-          jobIndex = 0;
-        } else {
-          return { success: false, error: 'Job not found' };
-        }
+        return { success: false, error: 'Job not found' };
       }
     }
 
@@ -1236,7 +1268,7 @@ export const mockDb = {
       title: 'Customer Approved Service',
       message: `Customer approved detailing for ${booking?.vehicle_make || 'Vehicle'} ${booking?.vehicle_model || ''} [${booking?.vehicle_plate || 'N/A'}]. Service marked completed.`,
       type: 'JOB_COMPLETED_ADMIN',
-      job_id: jobId,
+      job_id: job.id,
       booking_id: job.booking_id,
       crew_name: crewName,
       created_at: now,
@@ -1252,7 +1284,7 @@ export const mockDb = {
         title: 'Customer Approved Your Work! 🎉',
         message: `Customer inspected and approved your detailing on ${booking?.vehicle_make || 'Vehicle'} ${booking?.vehicle_model || ''}. Job marked completed!`,
         type: 'JOB_COMPLETED_CUSTOMER',
-        job_id: jobId,
+        job_id: job.id,
         booking_id: job.booking_id,
         crew_name: crewName,
         created_at: now,
@@ -1260,7 +1292,7 @@ export const mockDb = {
       });
     }
 
-    // 3. Mark ALL customer SERVICE_AWAITING_APPROVAL notifications as read
+    // 3. Mark ALL customer SERVICE_AWAITING_APPROVAL notifications as read for this job
     mockNotifications.forEach((n) => {
       if (
         (n.job_id === job.id || n.booking_id === job.booking_id || n.job_id === jobId || n.booking_id === jobId) &&
@@ -1277,7 +1309,7 @@ export const mockDb = {
       supabase
         .from('jobs')
         .update({ status: 'COMPLETED', updated_at: now })
-        .eq('id', jobId)
+        .eq('id', job.id)
         .then();
       if (job.booking_id) {
         supabase
@@ -1292,13 +1324,12 @@ export const mockDb = {
       fetch('/api/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'UPDATE_STATUS', jobId: job.id, status: 'COMPLETED' }),
-      }).catch(() => {});
-
-      fetch('/api/jobs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'SYNC_ALL', jobs: [...mockJobs] }),
+        body: JSON.stringify({
+          action: 'UPDATE_STATUS',
+          jobId: job.id,
+          bookingId: job.booking_id,
+          status: 'COMPLETED',
+        }),
       }).catch(() => {});
 
       try {
@@ -1313,6 +1344,25 @@ export const mockDb = {
     return { success: true, job };
   },
 
+  approveJobAsync: async (jobId: string): Promise<{ success: boolean; error?: string; job?: Job }> => {
+    const res = mockDb.approveJob(jobId);
+    if (res.success && res.job && typeof window !== 'undefined') {
+      try {
+        await fetch('/api/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'UPDATE_STATUS',
+            jobId: res.job.id,
+            bookingId: res.job.booking_id,
+            status: 'COMPLETED',
+          }),
+        });
+      } catch {}
+    }
+    return res;
+  },
+
   // Customer rates the completed job right after approval or from history
   rateCompletedJob: (
     jobId: string,
@@ -1321,7 +1371,23 @@ export const mockDb = {
   ): { success: boolean; error?: string; job?: Job } => {
     loadStoredData();
     let jobIndex = mockJobs.findIndex((j) => j.id === jobId || j.booking_id === jobId);
-    if (jobIndex === -1) return { success: false, error: 'Job not found' };
+    if (jobIndex === -1) {
+      const bookingIdx = mockBookings.findIndex((b) => b.id === jobId);
+      if (bookingIdx !== -1) {
+        const newJob: Job = {
+          id: generateUUID(),
+          booking_id: mockBookings[bookingIdx].id,
+          booking: mockBookings[bookingIdx],
+          status: mockBookings[bookingIdx].status || 'COMPLETED',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        mockJobs.unshift(newJob);
+        jobIndex = 0;
+      } else {
+        return { success: false, error: 'Job not found' };
+      }
+    }
 
     const job = mockJobs[jobIndex];
     const now = new Date().toISOString();
@@ -1348,7 +1414,7 @@ export const mockDb = {
       title: 'Customer Rated Specialist Work ⭐',
       message: `Customer submitted a ${rating}/5 star rating for ${booking?.vehicle_make || 'Vehicle'} ${booking?.vehicle_model || ''}. Review: "${review || 'Great job!'}"`,
       type: 'CUSTOMER_APPROVED_RATED',
-      job_id: jobId,
+      job_id: job.id,
       booking_id: job.booking_id,
       crew_name: crewName,
       rating,
@@ -1364,7 +1430,7 @@ export const mockDb = {
         title: 'New Star Rating Received! ⭐',
         message: `You received a ${rating}/5 star rating for your detailing work! Review: "${review || 'Satisfied customer!'}"`,
         type: 'CUSTOMER_APPROVED_RATED',
-        job_id: jobId,
+        job_id: job.id,
         booking_id: job.booking_id,
         crew_name: crewName,
         rating,
@@ -1376,32 +1442,18 @@ export const mockDb = {
     persistStoredData();
     notifySubscribers();
 
-    if (!isMockMode) {
-      supabase
-        .from('jobs')
-        .update({ rating, review, rated_at: now, updated_at: now })
-        .eq('id', jobId)
-        .then();
-      if (job.booking_id) {
-        supabase
-          .from('bookings')
-          .update({ rating, review, rated_at: now })
-          .eq('id', job.booking_id)
-          .then();
-      }
-    }
-
     if (typeof window !== 'undefined') {
       fetch('/api/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'UPDATE_STATUS', jobId: job.id, status: 'COMPLETED', rating, review }),
-      }).catch(() => {});
-
-      fetch('/api/jobs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'SYNC_ALL', jobs: [...mockJobs] }),
+        body: JSON.stringify({
+          action: 'UPDATE_STATUS',
+          jobId: job.id,
+          bookingId: job.booking_id,
+          status: 'COMPLETED',
+          rating,
+          review,
+        }),
       }).catch(() => {});
 
       try {
@@ -1416,36 +1468,56 @@ export const mockDb = {
     return { success: true, job };
   },
 
+  rateCompletedJobAsync: async (
+    jobId: string,
+    rating: number,
+    review?: string
+  ): Promise<{ success: boolean; error?: string; job?: Job }> => {
+    const res = mockDb.rateCompletedJob(jobId, rating, review);
+    if (res.success && res.job && typeof window !== 'undefined') {
+      try {
+        await fetch('/api/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'UPDATE_STATUS',
+            jobId: res.job.id,
+            bookingId: res.job.booking_id,
+            status: 'COMPLETED',
+            rating,
+            review,
+          }),
+        });
+      } catch {}
+    }
+    return res;
+  },
+
   // Customer approves service and submits 1–5 star rating + review in one step
   approveAndRateJob: (
     jobId: string,
     rating: number,
     review?: string
   ): { success: boolean; error?: string; job?: Job } => {
+    loadStoredData();
     let jobIndex = mockJobs.findIndex((j) => j.id === jobId || j.booking_id === jobId);
     if (jobIndex === -1) {
-      const awaitingIdx = mockJobs.findIndex((j) => j.status === 'AWAITING_APPROVAL');
-      if (awaitingIdx !== -1) {
-        jobIndex = awaitingIdx;
-        jobId = mockJobs[jobIndex].id;
+      const bookingIdx = mockBookings.findIndex((b) => b.id === jobId);
+      if (bookingIdx !== -1) {
+        const newJob: Job = {
+          id: generateUUID(),
+          booking_id: mockBookings[bookingIdx].id,
+          booking: mockBookings[bookingIdx],
+          status: 'COMPLETED',
+          rating,
+          review,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        mockJobs.unshift(newJob);
+        jobIndex = 0;
       } else {
-        const bookingIdx = mockBookings.findIndex((b) => b.id === jobId);
-        if (bookingIdx !== -1) {
-          const newJob: Job = {
-            id: generateUUID(),
-            booking_id: mockBookings[bookingIdx].id,
-            booking: mockBookings[bookingIdx],
-            status: 'COMPLETED',
-            rating,
-            review,
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
-          };
-          mockJobs.unshift(newJob);
-          jobIndex = 0;
-        } else {
-          return { success: false, error: 'Job not found' };
-        }
+        return { success: false, error: 'Job not found' };
       }
     }
 
@@ -1477,7 +1549,7 @@ export const mockDb = {
       title: 'Customer Approved & Rated Service',
       message: `Customer approved detailing for ${booking?.vehicle_make || 'Vehicle'} ${booking?.vehicle_model || ''} [${booking?.vehicle_plate || 'N/A'}] with a ${rating}/5 star rating! Review: "${review || 'Satisfied with the service.'}"`,
       type: 'CUSTOMER_APPROVED_RATED',
-      job_id: jobId,
+      job_id: job.id,
       booking_id: job.booking_id,
       crew_name: crewName,
       rating,
@@ -1494,7 +1566,7 @@ export const mockDb = {
         title: 'Customer Approved Your Work! ⭐',
         message: `Customer inspected and approved your detailing on ${booking?.vehicle_make || 'Vehicle'} ${booking?.vehicle_model || ''} with ${rating}/5 stars! Review: "${review || 'Great work!'}"`,
         type: 'CUSTOMER_APPROVED_RATED',
-        job_id: jobId,
+        job_id: job.id,
         booking_id: job.booking_id,
         crew_name: crewName,
         rating,
@@ -1516,17 +1588,17 @@ export const mockDb = {
     persistStoredData();
     notifySubscribers();
 
-    // Async sync to Supabase
+    // Async sync to Supabase using only valid columns
     if (!isMockMode) {
       supabase
         .from('jobs')
-        .update({ status: 'COMPLETED', rating, review, rated_at: now, updated_at: now })
-        .eq('id', jobId)
+        .update({ status: 'COMPLETED', updated_at: now })
+        .eq('id', job.id)
         .then();
       if (job.booking_id) {
         supabase
           .from('bookings')
-          .update({ status: 'COMPLETED', rating, review, rated_at: now })
+          .update({ status: 'COMPLETED' })
           .eq('id', job.booking_id)
           .then();
       }
@@ -1536,13 +1608,14 @@ export const mockDb = {
       fetch('/api/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'UPDATE_STATUS', jobId: job.id, status: 'COMPLETED', rating, review }),
-      }).catch(() => {});
-
-      fetch('/api/jobs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'SYNC_ALL', jobs: [...mockJobs] }),
+        body: JSON.stringify({
+          action: 'UPDATE_STATUS',
+          jobId: job.id,
+          bookingId: job.booking_id,
+          status: 'COMPLETED',
+          rating,
+          review,
+        }),
       }).catch(() => {});
 
       try {
@@ -1634,17 +1707,17 @@ export const mockDb = {
     persistStoredData();
     notifySubscribers();
 
-    // Async sync to Supabase
+    // Sync to Supabase using only valid columns
     if (!isMockMode) {
       supabase
         .from('jobs')
-        .update({ status: 'NEEDS_REVISIT', customer_feedback: feedback, updated_at: now })
-        .eq('id', jobId)
+        .update({ status: 'NEEDS_REVISIT', updated_at: now })
+        .eq('id', job.id)
         .then();
       if (job.booking_id) {
         supabase
           .from('bookings')
-          .update({ status: 'NEEDS_REVISIT', customer_feedback: feedback })
+          .update({ status: 'NEEDS_REVISIT' })
           .eq('id', job.booking_id)
           .then();
       }
@@ -1654,13 +1727,13 @@ export const mockDb = {
       fetch('/api/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'UPDATE_STATUS', jobId: job.id, status: 'NEEDS_REVISIT' }),
-      }).catch(() => {});
-
-      fetch('/api/jobs', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'SYNC_ALL', jobs: [...mockJobs] }),
+        body: JSON.stringify({
+          action: 'UPDATE_STATUS',
+          jobId: job.id,
+          bookingId: job.booking_id,
+          status: 'NEEDS_REVISIT',
+          customer_feedback: feedback,
+        }),
       }).catch(() => {});
 
       try {
@@ -1673,6 +1746,29 @@ export const mockDb = {
     }
 
     return { success: true, job };
+  },
+
+  rejectJobWithFeedbackAsync: async (
+    jobId: string,
+    feedback: string
+  ): Promise<{ success: boolean; error?: string; job?: Job }> => {
+    const res = mockDb.rejectJobWithFeedback(jobId, feedback);
+    if (res.success && res.job && typeof window !== 'undefined') {
+      try {
+        await fetch('/api/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'UPDATE_STATUS',
+            jobId: res.job.id,
+            bookingId: res.job.booking_id,
+            status: 'NEEDS_REVISIT',
+            customer_feedback: feedback,
+          }),
+        });
+      } catch {}
+    }
+    return res;
   },
 
   // Admin schedules another day for the crew member to return and finish the job
@@ -1772,15 +1868,12 @@ export const mockDb = {
     persistStoredData();
     notifySubscribers();
 
-    // Async sync to Supabase
+    // Sync to Supabase using only valid columns
     if (!isMockMode) {
       supabase
         .from('jobs')
         .update({
           status: 'SCHEDULED',
-          revisit_date: newDate,
-          revisit_time_slot: newTimeSlot,
-          revisit_count: job.revisit_count,
           assigned_to: targetCrewId,
           updated_at: now,
         })
@@ -1793,13 +1886,23 @@ export const mockDb = {
             status: 'SCHEDULED',
             appointment_date: newDate,
             time_slot: newTimeSlot,
-            revisit_date: newDate,
-            revisit_time_slot: newTimeSlot,
-            revisit_count: job.revisit_count,
           })
           .eq('id', job.booking_id)
           .then();
       }
+    }
+
+    if (typeof window !== 'undefined') {
+      fetch('/api/jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'UPDATE_STATUS',
+          jobId,
+          bookingId: job.booking_id,
+          status: 'SCHEDULED',
+        }),
+      }).catch(() => {});
     }
 
     return { success: true, job };
@@ -1995,10 +2098,12 @@ export const mockDb = {
     const targetJob = mockJobs.find((j) => j.id === jobId);
     if (!targetJob) return false;
 
-    // Delete job
+    recordDeletedIds([jobId, targetJob.booking_id]);
     mockJobs = mockJobs.filter((j) => j.id !== jobId);
-    // Also mark or delete associated booking
     mockBookings = mockBookings.filter((b) => b.id !== targetJob.booking_id);
+    mockNotifications = mockNotifications.filter(
+      (n) => n.job_id !== jobId && n.booking_id !== targetJob.booking_id
+    );
     persistStoredData();
     notifySubscribers();
 
@@ -2009,6 +2114,11 @@ export const mockDb = {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'DELETE_JOB', jobId, bookingId: targetJob.booking_id }),
         }).catch(() => {});
+        if (targetJob.booking_id) {
+          fetch(`/api/bookings?id=${encodeURIComponent(targetJob.booking_id)}`, {
+            method: 'DELETE',
+          }).catch(() => {});
+        }
       } catch {}
     }
 
@@ -2023,8 +2133,16 @@ export const mockDb = {
 
   deleteBooking: (bookingId: string): boolean => {
     loadStoredData();
+    const linkedJobs = mockJobs.filter((j) => j.booking_id === bookingId || j.id === bookingId);
+    const linkedJobIds = linkedJobs.map((j) => j.id);
+    const primaryJobId = linkedJobIds[0];
+
+    recordDeletedIds([bookingId, ...linkedJobIds]);
     mockBookings = mockBookings.filter((b) => b.id !== bookingId);
-    mockJobs = mockJobs.filter((j) => j.booking_id !== bookingId);
+    mockJobs = mockJobs.filter((j) => j.booking_id !== bookingId && j.id !== bookingId);
+    mockNotifications = mockNotifications.filter(
+      (n) => n.booking_id !== bookingId && (!n.job_id || !linkedJobIds.includes(n.job_id))
+    );
     persistStoredData();
     notifySubscribers();
 
@@ -2033,14 +2151,49 @@ export const mockDb = {
         fetch('/api/jobs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'DELETE_JOB', bookingId }),
+          body: JSON.stringify({ action: 'DELETE_JOB', jobId: primaryJobId, bookingId }),
+        }).catch(() => {});
+        fetch(`/api/bookings?id=${encodeURIComponent(bookingId)}`, {
+          method: 'DELETE',
         }).catch(() => {});
       } catch {}
     }
 
     if (!isMockMode) {
-      supabase.from('bookings').delete().eq('id', bookingId).then();
       supabase.from('jobs').delete().eq('booking_id', bookingId).then();
+      supabase.from('bookings').delete().eq('id', bookingId).then();
+    }
+    return true;
+  },
+
+  deleteBookingAsync: async (bookingId: string): Promise<boolean> => {
+    loadStoredData();
+    const linkedJobs = mockJobs.filter((j) => j.booking_id === bookingId || j.id === bookingId);
+    const linkedJobIds = linkedJobs.map((j) => j.id);
+    const primaryJobId = linkedJobIds[0];
+
+    recordDeletedIds([bookingId, ...linkedJobIds]);
+    mockBookings = mockBookings.filter((b) => b.id !== bookingId);
+    mockJobs = mockJobs.filter((j) => j.booking_id !== bookingId && j.id !== bookingId);
+    mockNotifications = mockNotifications.filter(
+      (n) => n.booking_id !== bookingId && (!n.job_id || !linkedJobIds.includes(n.job_id))
+    );
+    persistStoredData();
+    notifySubscribers();
+
+    if (typeof window !== 'undefined') {
+      try {
+        await fetch(`/api/bookings?id=${encodeURIComponent(bookingId)}`, {
+          method: 'DELETE',
+        });
+      } catch {}
+      try {
+        await fetch('/api/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'DELETE_JOB', jobId: primaryJobId, bookingId }),
+        });
+      } catch {}
     }
     return true;
   },
@@ -2114,7 +2267,7 @@ export const mockDb = {
     mockBookings[bookingIndex].cancelled_at = new Date().toISOString();
 
     // Mark associated job as CANCELLED (FR-06: crew & ops visibility)
-    const jobIndex = mockJobs.findIndex((j) => j.booking_id === bookingId);
+    const jobIndex = mockJobs.findIndex((j) => j.booking_id === bookingId || j.id === bookingId);
     if (jobIndex !== -1) {
       mockJobs[jobIndex].status = 'CANCELLED';
       mockJobs[jobIndex].updated_at = new Date().toISOString();
@@ -2129,7 +2282,12 @@ export const mockDb = {
         fetch('/api/jobs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'SYNC_ALL', jobs: [...mockJobs] }),
+          body: JSON.stringify({
+            action: 'UPDATE_STATUS',
+            jobId: jobIndex !== -1 ? mockJobs[jobIndex].id : undefined,
+            bookingId,
+            status: 'CANCELLED',
+          }),
         }).catch(() => {});
       } catch {}
     }
@@ -2139,6 +2297,29 @@ export const mockDb = {
       supabase.from('jobs').update({ status: 'CANCELLED' }).eq('booking_id', bookingId).then();
     }
 
+    return true;
+  },
+
+  cancelBookingAsync: async (bookingId: string): Promise<boolean> => {
+    loadStoredData();
+    const job = mockJobs.find((j) => j.booking_id === bookingId || j.id === bookingId);
+    const success = mockDb.cancelBooking(bookingId);
+    if (!success) return false;
+
+    if (typeof window !== 'undefined') {
+      try {
+        await fetch('/api/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'UPDATE_STATUS',
+            jobId: job?.id,
+            bookingId,
+            status: 'CANCELLED',
+          }),
+        });
+      } catch {}
+    }
     return true;
   },
 
@@ -2281,14 +2462,20 @@ export const mockDb = {
         if (res.ok) {
           const data = await res.json();
           if (data.jobs && Array.isArray(data.jobs) && data.jobs.length > 0) {
-            const merged = [...mockJobs];
+            const merged = [...mockJobs].filter((j) => !isRecordDeleted(j.id, j.booking_id));
             for (const apiJob of data.jobs) {
+              if (isRecordDeleted(apiJob.id, apiJob.booking_id)) continue;
+
               const existingIdx = merged.findIndex((j) => j.id === apiJob.id || j.booking_id === apiJob.booking_id);
               if (existingIdx !== -1) {
                 const local = merged[existingIdx];
                 merged[existingIdx] = {
                   ...apiJob,
                   status: apiJob.status || local.status,
+                  rating: apiJob.rating ?? local.rating,
+                  review: apiJob.review ?? local.review,
+                  rated_at: apiJob.rated_at ?? local.rated_at,
+                  customer_feedback: apiJob.customer_feedback ?? local.customer_feedback,
                   assigned_to: apiJob.assigned_to || local.assigned_to,
                   assignee: apiJob.assignee || local.assignee,
                   claim_status: (apiJob.claim_status && apiJob.claim_status !== 'NONE') ? apiJob.claim_status : (local.claim_status || apiJob.claim_status || 'NONE'),
@@ -2301,46 +2488,70 @@ export const mockDb = {
               }
 
               // Also ensure parent booking is synchronized in mockBookings
-              if (apiJob.booking) {
-                const bIdx = mockBookings.findIndex((b) => b.id === apiJob.booking_id || b.id === apiJob.booking?.id);
+              if (apiJob.booking && !isRecordDeleted(apiJob.booking_id, apiJob.booking.id)) {
+                const targetId = apiJob.booking_id || apiJob.booking.id;
+                const bIdx = mockBookings.findIndex((b) => b.id === targetId);
                 if (bIdx !== -1) {
+                  const prevB = mockBookings[bIdx];
                   mockBookings[bIdx] = {
-                    ...mockBookings[bIdx],
+                    ...prevB,
                     ...apiJob.booking,
-                    status: apiJob.status || mockBookings[bIdx].status,
-                    is_approved: apiJob.is_approved !== undefined ? apiJob.is_approved : mockBookings[bIdx].is_approved,
+                    status: apiJob.status || prevB.status,
+                    is_approved: apiJob.is_approved !== undefined ? apiJob.is_approved : prevB.is_approved,
+                    rating: apiJob.rating ?? apiJob.booking.rating ?? prevB.rating,
+                    review: apiJob.review ?? apiJob.booking.review ?? prevB.review,
+                    rated_at: apiJob.rated_at ?? apiJob.booking.rated_at ?? prevB.rated_at,
+                    customer_feedback: apiJob.customer_feedback ?? apiJob.booking.customer_feedback ?? prevB.customer_feedback,
                   };
                 } else {
                   mockBookings.unshift({
                     ...apiJob.booking,
-                    id: apiJob.booking_id || apiJob.booking.id,
+                    id: targetId,
                     status: apiJob.status,
                     is_approved: apiJob.is_approved,
+                    rating: apiJob.rating ?? apiJob.booking.rating,
+                    review: apiJob.review ?? apiJob.booking.review,
+                    rated_at: apiJob.rated_at ?? apiJob.booking.rated_at,
+                    customer_feedback: apiJob.customer_feedback ?? apiJob.booking.customer_feedback,
                   });
                 }
               }
 
-              // If job is awaiting approval, ensure customer notification is present
+              // Sync approval notifications strictly to the job's owner customer
               if (apiJob.status === 'AWAITING_APPROVAL') {
-                const hasNotif = mockNotifications.some((n) => n.job_id === apiJob.id && n.type === 'SERVICE_AWAITING_APPROVAL');
-                if (!hasNotif) {
-                  const b = apiJob.booking;
-                  const crewName = apiJob.assignee?.name || 'Detail Specialist';
-                  mockNotifications.unshift({
-                    id: generateUUID(),
-                    recipient_user_id: b?.customer_id || 'c1111111-1111-1111-1111-111111111111',
-                    recipient_email: b?.customer_email || 'customer@fleetfoam.com',
-                    recipient_role: 'CUSTOMER',
-                    title: 'Service Finished - Please Inspect & Approve',
-                    message: `Specialist ${crewName} has finished detailing your ${b?.vehicle_make || 'vehicle'} ${b?.vehicle_model || ''} [${b?.vehicle_plate || 'N/A'}]. Please inspect your vehicle and approve the work or send feedback.`,
-                    type: 'SERVICE_AWAITING_APPROVAL',
-                    job_id: apiJob.id,
-                    booking_id: apiJob.booking_id,
-                    crew_name: crewName,
-                    created_at: new Date().toISOString(),
-                    read: false,
-                  });
+                const b = apiJob.booking;
+                if (b?.customer_id || b?.customer_email) {
+                  const hasNotif = mockNotifications.some(
+                    (n) => n.job_id === apiJob.id && n.type === 'SERVICE_AWAITING_APPROVAL'
+                  );
+                  if (!hasNotif) {
+                    const crewName = apiJob.assignee?.name || 'Detail Specialist';
+                    mockNotifications.unshift({
+                      id: generateUUID(),
+                      recipient_user_id: b.customer_id,
+                      recipient_email: b.customer_email,
+                      recipient_role: 'CUSTOMER',
+                      title: 'Service Finished - Please Inspect & Approve',
+                      message: `Specialist ${crewName} has finished detailing your ${b.vehicle_make || 'vehicle'} ${b.vehicle_model || ''} [${b.vehicle_plate || 'N/A'}]. Please inspect your vehicle and approve the work or send feedback.`,
+                      type: 'SERVICE_AWAITING_APPROVAL',
+                      job_id: apiJob.id,
+                      booking_id: apiJob.booking_id,
+                      crew_name: crewName,
+                      created_at: new Date().toISOString(),
+                      read: false,
+                    });
+                  }
                 }
+              } else {
+                // Mark stale awaiting-approval notifications as read if job moved past AWAITING_APPROVAL
+                mockNotifications.forEach((n) => {
+                  if (
+                    n.type === 'SERVICE_AWAITING_APPROVAL' &&
+                    (n.job_id === apiJob.id || n.booking_id === apiJob.booking_id)
+                  ) {
+                    n.read = true;
+                  }
+                });
               }
             }
             mockJobs = merged;
@@ -2352,7 +2563,7 @@ export const mockDb = {
         console.warn('Could not sync jobs from API:', err);
       }
     }
-    return [...mockJobs];
+    return mockJobs.filter((j) => !isRecordDeleted(j.id, j.booking_id));
   },
 };
 

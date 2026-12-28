@@ -45,12 +45,43 @@ export default function MyAppointmentsPage() {
   const [feedbackText, setFeedbackText] = useState('');
   const [actionToast, setActionToast] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'ACTIVE' | 'HISTORY'>('ALL');
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
   const [hasPromptedApproval, setHasPromptedApproval] = useState(false);
   const [cancelLockedModalOpen, setCancelLockedModalOpen] = useState(false);
   const [supportModalOpen, setSupportModalOpen] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+
+  const getEffectiveStatus = useCallback(
+    (booking: Booking, currentJobs: Job[] = jobs, notif: AppNotification | null = activeNotification) => {
+      const matchingJob = currentJobs.find(
+        (j) => j.booking_id === booking.id || j.id === booking.id
+      );
+      const isJobAwaiting = matchingJob?.status === 'AWAITING_APPROVAL';
+      const hasPendingNotif = Boolean(
+        notif &&
+          !notif.read &&
+          notif.type === 'SERVICE_AWAITING_APPROVAL' &&
+          (notif.booking_id === booking.id || notif.job_id === matchingJob?.id)
+      );
+
+      if (booking.status === 'CANCELLED' || matchingJob?.status === 'CANCELLED') {
+        return 'CANCELLED' as const;
+      }
+      if (booking.status === 'COMPLETED' || matchingJob?.status === 'COMPLETED') {
+        return 'COMPLETED' as const;
+      }
+      if (matchingJob?.status === 'NEEDS_REVISIT' || booking.status === 'NEEDS_REVISIT') {
+        return 'NEEDS_REVISIT' as const;
+      }
+      if (booking.status === 'AWAITING_APPROVAL' || isJobAwaiting || hasPendingNotif) {
+        return 'AWAITING_APPROVAL' as const;
+      }
+      return matchingJob?.status || booking.status;
+    },
+    [jobs, activeNotification]
+  );
 
   const loadBookings = useCallback(async () => {
     if (!user) {
@@ -62,69 +93,67 @@ export default function MyAppointmentsPage() {
     try {
       // 1. Live sync customer's bookings & jobs from server API & Supabase
       await mockDb.syncJobsFromApi();
-      await mockDb.syncBookingsFromSupabase(user.id, profile?.role);
+      await mockDb.syncBookingsFromSupabase(user.id, profile?.role, user.email);
     } catch {
       // Fallback to local cache
     }
 
-    // 2. Load all jobs to dynamically resolve crew assignees and live statuses
+    // 2. Load jobs and strictly scope bookings to the signed-in customer
     const allJobs = mockDb.getJobs();
     setJobs(allJobs);
 
-    // 3. Filter bookings with deep job-synchronization & customer profile matching
     const userBookings = mockDb.getBookingsByCustomerId(user.id, profile?.role, user.email);
     setBookings(userBookings);
 
-    // 4. Auto-prioritize booking awaiting customer approval (CUS-09 & Sir Kristian approval requirement)
-    const awaitingJob = allJobs.find((j) => j.status === 'AWAITING_APPROVAL');
+    // 3. Look for awaiting-approval bookings strictly within THIS customer's own bookings
     const awaitingBooking = userBookings.find((b) => {
       const matchJob = allJobs.find((j) => j.booking_id === b.id || j.id === b.id);
       return b.status === 'AWAITING_APPROVAL' || matchJob?.status === 'AWAITING_APPROVAL';
-    }) || (awaitingJob?.booking ? userBookings.find((b) => b.id === awaitingJob.booking_id || b.id === awaitingJob.booking?.id || b.vehicle_plate === awaitingJob.booking?.vehicle_plate) : undefined);
+    });
 
-    if (awaitingBooking) {
-      setSelectedBooking(awaitingBooking);
-      if (!hasPromptedApproval) {
-        setApprovalModalOpen(true);
-        setHasPromptedApproval(true);
+    // Preserve the user's currently selected booking card across 3-second polling ticks
+    setSelectedBooking((prev) => {
+      if (prev) {
+        const updatedPrev = userBookings.find((b) => b.id === prev.id);
+        if (updatedPrev) return updatedPrev;
       }
-    } else if (awaitingJob && awaitingJob.booking) {
-      const tempBooking: Booking = {
-        ...awaitingJob.booking,
-        id: awaitingJob.booking_id || awaitingJob.booking.id,
-        status: 'AWAITING_APPROVAL',
-      };
-      setSelectedBooking(tempBooking);
-      if (!hasPromptedApproval) {
+      if (awaitingBooking) return awaitingBooking;
+      return userBookings.length > 0 ? userBookings[0] : null;
+    });
+
+    if (awaitingBooking && !hasPromptedApproval) {
+      setApprovalModalOpen(true);
+      setHasPromptedApproval(true);
+    }
+
+    // 4. Check unread notifications specifically belonging to this customer's bookings
+    const notifs = mockDb.getNotifications(user.id, profile?.role, user.email);
+    const latest = notifs.find((n) => {
+      if (n.read) return false;
+      const isRelevantType =
+        n.type === 'SERVICE_AWAITING_APPROVAL' ||
+        n.type === 'CUSTOMER_ACCEPTED' ||
+        n.type === 'CUSTOMER_APPROVED_RATED' ||
+        n.type === 'FOLLOWUP_RESCHEDULED' ||
+        n.type === 'JOB_COMPLETED_CUSTOMER';
+      if (!isRelevantType) return false;
+      if (n.booking_id || n.job_id) {
+        return userBookings.some(
+          (b) =>
+            b.id === n.booking_id ||
+            allJobs.some((j) => j.id === n.job_id && (j.booking_id === b.id || j.id === b.id))
+        );
+      }
+      return true;
+    });
+    if (latest) {
+      setActiveNotification(latest);
+      if (latest.type === 'SERVICE_AWAITING_APPROVAL' && awaitingBooking && !hasPromptedApproval) {
         setApprovalModalOpen(true);
         setHasPromptedApproval(true);
       }
     } else {
-      setSelectedBooking((prev) => {
-        if (prev && userBookings.some((b) => b.id === prev.id)) {
-          return userBookings.find((b) => b.id === prev.id) || null;
-        }
-        return userBookings.length > 0 ? userBookings[0] : null;
-      });
-    }
-
-    // 5. Look for recent unread notifications for this customer (prioritize SERVICE_AWAITING_APPROVAL)
-    const notifs = mockDb.getNotifications(user.id, profile?.role, user.email);
-    const latest = notifs.find(
-      (n) =>
-        (n.type === 'SERVICE_AWAITING_APPROVAL' ||
-          n.type === 'CUSTOMER_ACCEPTED' ||
-          n.type === 'CUSTOMER_APPROVED_RATED' ||
-          n.type === 'FOLLOWUP_RESCHEDULED' ||
-          n.type === 'JOB_COMPLETED_CUSTOMER') &&
-        !n.read
-    );
-    if (latest) {
-      setActiveNotification(latest);
-      if (latest.type === 'SERVICE_AWAITING_APPROVAL' && !hasPromptedApproval) {
-        setApprovalModalOpen(true);
-        setHasPromptedApproval(true);
-      }
+      setActiveNotification(null);
     }
   }, [user, profile, hasPromptedApproval]);
 
@@ -174,26 +203,51 @@ export default function MyAppointmentsPage() {
     };
   }, [loadBookings]);
 
+  const resolveTargetId = useCallback(
+    (explicitTargetId?: string | React.MouseEvent): string | undefined => {
+      if (typeof explicitTargetId === 'string' && explicitTargetId) {
+        return explicitTargetId;
+      }
+      const currentJobs = mockDb.getJobs();
+      const targetBooking =
+        selectedBooking ||
+        bookings.find((b) => getEffectiveStatus(b, currentJobs) === 'AWAITING_APPROVAL') ||
+        null;
+      if (!targetBooking) return undefined;
+      const matchingJob =
+        jobs.find((j) => j.booking_id === targetBooking.id || j.id === targetBooking.id) ||
+        currentJobs.find((j) => j.booking_id === targetBooking.id || j.id === targetBooking.id);
+      return matchingJob ? matchingJob.id : targetBooking.id;
+    },
+    [selectedBooking, bookings, jobs, getEffectiveStatus]
+  );
+
   const handleCancelBooking = async (bookingId: string) => {
     // Evaluation Rule (Sir Kristian): "Once approved, dapat dili na ma cancel"
     const booking = bookings.find((b) => b.id === bookingId);
-    if (booking?.is_approved) {
+    const matchingJob = jobs.find((j) => j.booking_id === bookingId || j.id === bookingId);
+    if (booking?.is_approved || matchingJob?.is_approved || Boolean(matchingJob?.assignee)) {
       setCancelModalOpen(false);
       setCancelLockedModalOpen(true);
       return;
     }
 
-    const success = mockDb.cancelBooking(bookingId);
-    if (!success) {
-      setCancelModalOpen(false);
-      setCancelLockedModalOpen(true);
-      return;
-    }
+    setIsSubmitting(true);
+    try {
+      const success = await mockDb.cancelBookingAsync(bookingId);
+      if (!success) {
+        setCancelModalOpen(false);
+        setCancelLockedModalOpen(true);
+        return;
+      }
 
-    await loadBookings();
-    setCancelModalOpen(false);
-    setCancellationSuccess(true);
-    setTimeout(() => setCancellationSuccess(false), 4000);
+      setCancelModalOpen(false);
+      setCancellationSuccess(true);
+      setTimeout(() => setCancellationSuccess(false), 4000);
+      await loadBookings();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleDeleteBooking = (bookingId: string) => {
@@ -202,39 +256,15 @@ export default function MyAppointmentsPage() {
 
   // Customer clicks "Approve Work" -> marks service as completed and triggers rating feature right after
   const handleApprove = async (explicitTargetId?: string | React.MouseEvent) => {
-    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
-                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
-
-    let targetId = typeof explicitTargetId === 'string' ? explicitTargetId : undefined;
-    if (!targetId) {
-      if (selectedBooking && (selectedBooking.status === 'AWAITING_APPROVAL' || awaitingJob?.booking_id === selectedBooking.id)) {
-        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
-      } else if (awaitingJob) {
-        targetId = awaitingJob.id;
-      } else if (selectedBooking) {
-        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
-      }
-    }
-
+    const targetId = resolveTargetId(explicitTargetId);
     if (!targetId) return;
 
     setIsSubmitting(true);
     try {
-      const res = mockDb.approveJob(targetId);
+      const res = await mockDb.approveJobAsync(targetId);
       if (res.success) {
         setApprovalModalOpen(false);
         setActiveNotification(null);
-
-        // Mark any SERVICE_AWAITING_APPROVAL notification as read
-        mockDb.getNotifications().forEach((n) => {
-          if (n.type === 'SERVICE_AWAITING_APPROVAL') {
-            mockDb.markNotificationAsRead(n.id);
-          }
-        });
 
         await loadBookings();
         // Immediately pop up the rating feature right after approving
@@ -253,21 +283,12 @@ export default function MyAppointmentsPage() {
 
   // Customer submits rating right after approval or from history
   const handleRateSubmit = async () => {
-    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
-                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
-    let targetId: string | undefined;
-    if (selectedBooking) {
-      const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                          mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-      targetId = matchingJob ? matchingJob.id : selectedBooking.id;
-    } else if (awaitingJob) {
-      targetId = awaitingJob.id;
-    }
+    const targetId = resolveTargetId();
     if (!targetId) return;
 
     setIsSubmitting(true);
     try {
-      const res = mockDb.rateCompletedJob(
+      const res = await mockDb.rateCompletedJobAsync(
         targetId,
         ratingValue,
         ratingReview.trim() || undefined
@@ -287,22 +308,7 @@ export default function MyAppointmentsPage() {
   };
 
   const handleApproveAndRate = async (explicitTargetId?: string | React.MouseEvent) => {
-    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
-                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
-    let targetId = typeof explicitTargetId === 'string' ? explicitTargetId : undefined;
-    if (!targetId) {
-      if (selectedBooking && (selectedBooking.status === 'AWAITING_APPROVAL' || awaitingJob?.booking_id === selectedBooking.id)) {
-        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
-      } else if (awaitingJob) {
-        targetId = awaitingJob.id;
-      } else if (selectedBooking) {
-        const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                            mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-        targetId = matchingJob ? matchingJob.id : selectedBooking.id;
-      }
-    }
+    const targetId = resolveTargetId(explicitTargetId);
     if (!targetId) return;
 
     setIsSubmitting(true);
@@ -326,21 +332,12 @@ export default function MyAppointmentsPage() {
 
   const handleSendFeedback = async () => {
     if (!feedbackText.trim()) return;
-    const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
-                        mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
-    let targetId: string | undefined;
-    if (selectedBooking) {
-      const matchingJob = jobs.find((j) => j.booking_id === selectedBooking.id) ||
-                          mockDb.getJobs().find((j) => j.booking_id === selectedBooking.id);
-      targetId = matchingJob ? matchingJob.id : selectedBooking.id;
-    } else if (awaitingJob) {
-      targetId = awaitingJob.id;
-    }
+    const targetId = resolveTargetId();
     if (!targetId) return;
 
     setIsSubmitting(true);
     try {
-      const res = mockDb.rejectJobWithFeedback(targetId, feedbackText.trim());
+      const res = await mockDb.rejectJobWithFeedbackAsync(targetId, feedbackText.trim());
       if (res.success) {
         setApprovalModalOpen(false);
         setActiveNotification(null);
@@ -381,7 +378,7 @@ export default function MyAppointmentsPage() {
 
           <Link
             href="/booking"
-            className="px-4 py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center gap-2 transition-all min-h-[44px]"
+            className="px-4 py-2.5 bg-sky-700 hover:bg-sky-800 text-white font-extrabold text-xs rounded-xl shadow-md flex items-center gap-2 transition-all min-h-[44px]"
           >
             <PlusCircle size={16} /> Book New Service
           </Link>
@@ -496,16 +493,20 @@ export default function MyAppointmentsPage() {
           </div>
         )}
 
-        {/* Persistent Detailing Finished • Inspection & Approval Required Alert Banner */}
+        {/* Persistent Detailing Finished • Inspection & Approval Required Alert Banner (Customer-Scoped) */}
         {(() => {
-          const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
-                              mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
-          const isAwaiting = selectedBooking?.status === 'AWAITING_APPROVAL' || awaitingJob !== undefined;
-          if (!isAwaiting) return null;
+          const awaitingBooking =
+            (selectedBooking && getEffectiveStatus(selectedBooking) === 'AWAITING_APPROVAL'
+              ? selectedBooking
+              : bookings.find((b) => getEffectiveStatus(b) === 'AWAITING_APPROVAL')) || null;
+          if (!awaitingBooking) return null;
 
-          const specialistName = awaitingJob?.assignee?.name || jobs.find((j) => j.booking_id === selectedBooking?.id)?.assignee?.name || 'Detail Specialist';
-          const vehicleMake = awaitingJob?.booking?.vehicle_make || selectedBooking?.vehicle_make || 'Vehicle';
-          const vehiclePlate = awaitingJob?.booking?.vehicle_plate || selectedBooking?.vehicle_plate || 'N/A';
+          const awaitingJob = jobs.find(
+            (j) => j.booking_id === awaitingBooking.id || j.id === awaitingBooking.id
+          );
+          const specialistName = awaitingJob?.assignee?.name || 'Detail Specialist';
+          const vehicleMake = awaitingBooking.vehicle_make || 'Vehicle';
+          const vehiclePlate = awaitingBooking.vehicle_plate || 'N/A';
 
           return (
             <div
@@ -534,7 +535,10 @@ export default function MyAppointmentsPage() {
                 <button
                   type="button"
                   id="btn-open-approval-modal"
-                  onClick={() => setApprovalModalOpen(true)}
+                  onClick={() => {
+                    setSelectedBooking(awaitingBooking);
+                    setApprovalModalOpen(true);
+                  }}
                   className="flex-1 md:flex-none px-4 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-black text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:scale-105"
                 >
                   <Sparkles size={15} className="text-amber-300" />
@@ -543,7 +547,7 @@ export default function MyAppointmentsPage() {
                 <button
                   type="button"
                   disabled={isSubmitting}
-                  onClick={() => handleApprove(awaitingJob?.id || selectedBooking?.id)}
+                  onClick={() => handleApprove(awaitingJob?.id || awaitingBooking.id)}
                   className="flex-1 md:flex-none px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:scale-105 disabled:opacity-50"
                 >
                   <CheckCircle2 size={16} />
@@ -553,6 +557,7 @@ export default function MyAppointmentsPage() {
                   type="button"
                   disabled={isSubmitting}
                   onClick={() => {
+                    setSelectedBooking(awaitingBooking);
                     setFeedbackText('');
                     setFeedbackModalOpen(true);
                   }}
@@ -629,8 +634,9 @@ export default function MyAppointmentsPage() {
 
               {(() => {
                 const displayBookings = bookings.filter((b) => {
-                  if (historyFilter === 'ACTIVE') return b.status !== 'COMPLETED' && b.status !== 'CANCELLED';
-                  if (historyFilter === 'HISTORY') return b.status === 'COMPLETED' || b.status === 'CANCELLED';
+                  const st = getEffectiveStatus(b);
+                  if (historyFilter === 'ACTIVE') return st !== 'COMPLETED' && st !== 'CANCELLED';
+                  if (historyFilter === 'HISTORY') return st === 'COMPLETED' || st === 'CANCELLED';
                   return true;
                 });
 
@@ -646,101 +652,84 @@ export default function MyAppointmentsPage() {
                   <div className="space-y-2">
                     {displayBookings.map((booking) => {
                       const isSelected = selectedBooking?.id === booking.id;
-                      const matchingJob = jobs.find((j) => j.booking_id === booking.id);
-                      const isJobAwaiting = matchingJob?.status === 'AWAITING_APPROVAL';
-                      const hasPendingNotif = Boolean(
-                        activeNotification &&
-                        activeNotification.type === 'SERVICE_AWAITING_APPROVAL' &&
-                        (activeNotification.booking_id === booking.id || activeNotification.job_id === matchingJob?.id)
-                      );
-                      const cardStatus = (booking.status === 'IN_PROGRESS' && (isJobAwaiting || hasPendingNotif))
-                        ? 'AWAITING_APPROVAL'
-                        : (matchingJob?.status === 'NEEDS_REVISIT' ? 'NEEDS_REVISIT' : booking.status);
+                      const matchingJob = jobs.find((j) => j.booking_id === booking.id || j.id === booking.id);
+                      const cardStatus = getEffectiveStatus(booking);
+                      const canDelete = cardStatus === 'COMPLETED' || cardStatus === 'CANCELLED';
 
                       return (
-                        <button
-                          key={booking.id}
-                          type="button"
-                          onClick={() => setSelectedBooking(booking)}
-                          className={`w-full text-left p-4 rounded-2xl border transition-all ${
-                            isSelected
-                              ? 'bg-sky-50/80 border-sky-400 shadow-sm ring-2 ring-sky-200'
-                              : 'bg-white border-slate-200 hover:border-slate-300'
-                          }`}
-                        >
-                          <div className="flex justify-between items-start mb-2">
-                            <span className="text-xs font-mono font-bold text-slate-400">
-                              #{booking.id.slice(-6)}
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <StatusBadge status={cardStatus} size="sm" />
-                              {(booking.status === 'COMPLETED' || booking.status === 'CANCELLED') && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteBooking(booking.id);
-                                  }}
-                                  className="p-1 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-transparent hover:border-rose-200 transition-colors cursor-pointer"
-                                  title="Delete appointment record from history"
-                                  aria-label="Delete appointment from history"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
+                        <div key={booking.id} className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBooking(booking)}
+                            className={`w-full text-left p-4 rounded-2xl border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-sky-50/80 border-sky-400 shadow-sm ring-2 ring-sky-200'
+                                : 'bg-white border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex justify-between items-start mb-2">
+                              <span className="text-xs font-mono font-bold text-slate-400">
+                                #{(booking.id || '').slice(-6)}
+                              </span>
+                              <div className={`flex items-center gap-1.5 ${canDelete ? 'pr-8' : ''}`}>
+                                <StatusBadge status={cardStatus} size="sm" />
+                              </div>
+                            </div>
+
+                            <h4 className="text-sm font-extrabold text-slate-900">
+                              {booking.vehicle_make} {booking.vehicle_model}
+                            </h4>
+                            <p className="text-xs font-medium text-slate-600 mt-0.5 truncate">
+                              {booking.service?.name || 'Fleet Detailing Package'}
+                            </p>
+
+                            {/* Dynamic Crew Assignment status */}
+                            <div className="mt-2 text-[11px] font-semibold flex items-center gap-1.5">
+                              {matchingJob?.assignee ? (
+                                <span className="text-sky-800 bg-sky-50 px-2 py-0.5 rounded border border-sky-200 font-bold truncate">
+                                  Specialist: {matchingJob.assignee.name}
+                                </span>
+                              ) : cardStatus === 'CANCELLED' ? (
+                                <span className="text-slate-400 font-medium">Cancelled</span>
+                              ) : (
+                                <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 font-bold truncate">
+                                  ⏳ Awaiting Crew Assignment
+                                </span>
                               )}
                             </div>
-                          </div>
 
-                      <h4 className="text-sm font-extrabold text-slate-900">
-                        {booking.vehicle_make} {booking.vehicle_model}
-                      </h4>
-                      <p className="text-xs font-medium text-slate-600 mt-0.5 truncate">
-                        {booking.service?.name}
-                      </p>
-
-                      {/* Dynamic Crew Assignment status */}
-                      <div className="mt-2 text-[11px] font-semibold flex items-center gap-1.5">
-                        {matchingJob?.assignee ? (
-                          <span className="text-sky-800 bg-sky-50 px-2 py-0.5 rounded border border-sky-200 font-bold truncate">
-                            Specialist: {matchingJob.assignee.name}
-                          </span>
-                        ) : booking.status === 'CANCELLED' ? (
-                          <span className="text-slate-400 font-medium">Cancelled</span>
-                        ) : (
-                          <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 font-bold truncate">
-                            ⏳ Awaiting Crew Assignment
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-slate-500">
-                        <span className="flex items-center gap-1">
-                          <Calendar size={12} className="text-sky-600" /> {booking.appointment_date}
-                        </span>
-                        <span className="flex items-center gap-1">
-                          <Clock size={12} className="text-sky-600" /> {booking.time_slot.split(' - ')[0]}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })()}
-        </div>
+                            <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] font-bold text-slate-500">
+                              <span className="flex items-center gap-1">
+                                <Calendar size={12} className="text-sky-600" /> {booking.appointment_date}
+                              </span>
+                              <span className="flex items-center gap-1">
+                                <Clock size={12} className="text-sky-600" /> {(booking.time_slot || 'TBD').split(' - ')[0]}
+                              </span>
+                            </div>
+                          </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBooking(booking.id)}
+                              className="absolute top-3.5 right-3.5 p-1.5 rounded-lg bg-white/90 hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-transparent hover:border-rose-200 transition-colors cursor-pointer z-10"
+                              title="Delete appointment record from history"
+                              aria-label="Delete appointment from history"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
 
             {/* Appointment Details View (CUS-10) */}
             {selectedBooking && (() => {
-              const selectedJob = jobs.find((j) => j.booking_id === selectedBooking.id);
-              const isJobAwaiting = selectedJob?.status === 'AWAITING_APPROVAL';
-              const hasPendingNotif = Boolean(
-                activeNotification &&
-                activeNotification.type === 'SERVICE_AWAITING_APPROVAL' &&
-                (activeNotification.booking_id === selectedBooking.id || activeNotification.job_id === selectedJob?.id)
-              );
-              const effectiveDetailsStatus = (selectedBooking.status === 'IN_PROGRESS' && (isJobAwaiting || hasPendingNotif))
-                ? 'AWAITING_APPROVAL'
-                : (selectedJob?.status === 'NEEDS_REVISIT' ? 'NEEDS_REVISIT' : selectedBooking.status);
+              const selectedJob = jobs.find((j) => j.booking_id === selectedBooking.id || j.id === selectedBooking.id);
+              const effectiveDetailsStatus = getEffectiveStatus(selectedBooking);
 
               const isCompleted = effectiveDetailsStatus === 'COMPLETED';
               const isCancelled = effectiveDetailsStatus === 'CANCELLED';
@@ -782,9 +771,9 @@ export default function MyAppointmentsPage() {
                         {selectedBooking.service?.description}
                       </p>
                       <div className="pt-2 flex items-center justify-between text-xs font-bold">
-                        <span className="text-slate-500">Duration: {selectedBooking.service?.duration_min} mins</span>
+                        <span className="text-slate-500">Duration: {selectedBooking.service?.duration_min ?? 60} mins</span>
                         <span className="text-sky-800 font-extrabold text-sm">
-                          ₱{selectedBooking.service?.price.toLocaleString('en-PH', { minimumFractionDigits: 2 })} PHP
+                          ₱{Number(selectedBooking.service?.price ?? 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })} PHP
                         </span>
                       </div>
                     </div>
@@ -1367,6 +1356,7 @@ export default function MyAppointmentsPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={() => {
                     if (selectedBooking.is_approved) {
                       setCancelModalOpen(false);
@@ -1375,9 +1365,9 @@ export default function MyAppointmentsPage() {
                       handleCancelBooking(selectedBooking.id);
                     }
                   }}
-                  className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md min-h-[44px] cursor-pointer transition-all"
+                  className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold shadow-md min-h-[44px] cursor-pointer transition-all"
                 >
-                  Confirm Cancellation
+                  {isSubmitting ? 'Cancelling...' : 'Confirm Cancellation'}
                 </button>
               </div>
             </div>
@@ -1558,34 +1548,42 @@ export default function MyAppointmentsPage() {
                 </button>
                 <button
                   type="button"
+                  disabled={isDeleting}
                   onClick={async () => {
                     const idToDelete = deleteTargetId;
                     setDeleteTargetId(null);
-                    mockDb.deleteBooking(idToDelete);
-                    setActionToast('Past appointment record successfully removed from your history.');
-                    setTimeout(() => setActionToast(null), 5000);
-                    await loadBookings();
+                    setIsDeleting(true);
+                    try {
+                      await mockDb.deleteBookingAsync(idToDelete);
+                      setActionToast('Past appointment record successfully removed from your history.');
+                      setTimeout(() => setActionToast(null), 5000);
+                      await loadBookings();
+                    } finally {
+                      setIsDeleting(false);
+                    }
                   }}
-                  className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-wider shadow-md min-h-[44px] cursor-pointer transition-all hover:scale-[1.01] active:scale-[0.99]"
+                  className="flex-1 py-3 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-black uppercase tracking-wider shadow-md min-h-[44px] cursor-pointer transition-all hover:scale-[1.01] active:scale-[0.99]"
                 >
-                  Confirm Delete
+                  {isDeleting ? 'Deleting...' : 'Confirm Delete'}
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Dedicated Customer Vehicle Inspection & Approval Popup Modal */}
-        {approvalModalOpen && (selectedBooking || jobs.some((j) => j.status === 'AWAITING_APPROVAL')) && (() => {
-          const awaitingJob = jobs.find((j) => j.status === 'AWAITING_APPROVAL') ||
-                              mockDb.getJobs().find((j) => j.status === 'AWAITING_APPROVAL');
-          const targetBooking = (selectedBooking?.status === 'AWAITING_APPROVAL' ? selectedBooking : null) ||
-                                (awaitingJob?.booking as Booking) ||
-                                selectedBooking;
-          const targetJob = awaitingJob || (targetBooking ? jobs.find((j) => j.booking_id === targetBooking.id || j.id === targetBooking.id) : undefined);
-          const specialistName = targetJob?.assignee?.name || awaitingJob?.assignee?.name || 'Detail Specialist';
-
+        {/* Dedicated Customer Vehicle Inspection & Approval Popup Modal (Customer-Scoped) */}
+        {approvalModalOpen && (() => {
+          const customerAwaitingBooking =
+            (selectedBooking && getEffectiveStatus(selectedBooking) === 'AWAITING_APPROVAL'
+              ? selectedBooking
+              : bookings.find((b) => getEffectiveStatus(b) === 'AWAITING_APPROVAL')) || null;
+          const targetBooking = customerAwaitingBooking || selectedBooking;
           if (!targetBooking) return null;
+
+          const targetJob = jobs.find(
+            (j) => j.booking_id === targetBooking.id || j.id === targetBooking.id
+          );
+          const specialistName = targetJob?.assignee?.name || 'Detail Specialist';
 
           return (
             <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-900/75 backdrop-blur-md p-4 overflow-y-auto animate-fadeIn">
