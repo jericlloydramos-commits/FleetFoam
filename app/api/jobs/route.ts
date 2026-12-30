@@ -90,9 +90,16 @@ async function getOrSyncAllJobs(): Promise<Job[]> {
             currentJobs.push(job);
             updated = true;
           } else {
-            // Update booking details and status
+            // Update booking details and status without reverting in-app approval/revisit states
             job.booking = { ...job.booking, ...fullBooking };
-            job.status = (b.status as JobStatus) || job.status;
+            const dbStatus = b.status as JobStatus;
+            const preserveLocalWorkflowStatus =
+              (job.status === 'AWAITING_APPROVAL' || job.status === 'NEEDS_REVISIT') &&
+              dbStatus !== 'COMPLETED' &&
+              dbStatus !== 'CANCELLED';
+            if (!preserveLocalWorkflowStatus && dbStatus) {
+              job.status = dbStatus;
+            }
           }
 
           // Hydrate assignee if assigned_to is present
@@ -280,9 +287,18 @@ export async function POST(request: NextRequest) {
     }
 
     const jobs = await getOrSyncAllJobs();
-    const jobIndex = jobs.findIndex((j) => j.id === jobId || j.booking_id === jobId);
+    const jobIndex = jobs.findIndex(
+      (j) =>
+        (jobId && (j.id === jobId || j.booking_id === jobId)) ||
+        (body.bookingId && j.booking_id === body.bookingId)
+    );
 
-    if (jobIndex === -1 && action !== 'SYNC_ALL') {
+    if (
+      jobIndex === -1 &&
+      action !== 'SYNC_ALL' &&
+      action !== 'DELETE_JOB' &&
+      !(action === 'UPDATE_STATUS' && body.bookingId)
+    ) {
       return NextResponse.json({ error: 'Job not found' }, { status: 404 });
     }
 
@@ -340,17 +356,66 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'UPDATE_STATUS') {
-      jobs[jobIndex].status = status as JobStatus;
-      jobs[jobIndex].updated_at = new Date().toISOString();
-      if (body.rating !== undefined) jobs[jobIndex].rating = body.rating;
-      if (body.review !== undefined) jobs[jobIndex].review = body.review;
-      if (jobs[jobIndex].booking) {
-        jobs[jobIndex].booking!.status = status as JobStatus;
-        if (body.rating !== undefined) jobs[jobIndex].booking!.rating = body.rating;
-        if (body.review !== undefined) jobs[jobIndex].booking!.review = body.review;
+      const nextStatus = status as JobStatus;
+      const now = new Date().toISOString();
+      const targetBookingId =
+        body.bookingId || (jobIndex !== -1 ? jobs[jobIndex].booking_id : undefined) || jobId;
+
+      if (jobIndex !== -1) {
+        jobs[jobIndex].status = nextStatus;
+        jobs[jobIndex].updated_at = now;
+        if (body.rating !== undefined) {
+          jobs[jobIndex].rating = body.rating;
+          jobs[jobIndex].rated_at = now;
+        }
+        if (body.review !== undefined) jobs[jobIndex].review = body.review;
+        if (body.customer_feedback !== undefined) {
+          jobs[jobIndex].customer_feedback = body.customer_feedback;
+        }
+        if (jobs[jobIndex].booking) {
+          jobs[jobIndex].booking!.status = nextStatus;
+          if (body.rating !== undefined) {
+            jobs[jobIndex].booking!.rating = body.rating;
+            jobs[jobIndex].booking!.rated_at = now;
+          }
+          if (body.review !== undefined) jobs[jobIndex].booking!.review = body.review;
+          if (body.customer_feedback !== undefined) {
+            jobs[jobIndex].booking!.customer_feedback = body.customer_feedback;
+          }
+        }
+        writeSharedJobs(jobs);
       }
-      writeSharedJobs(jobs);
-      return NextResponse.json({ success: true, job: jobs[jobIndex] });
+
+      if (!isMockMode && targetBookingId) {
+        try {
+          // Only update columns guaranteed to exist in live Supabase schema
+          const { error: bookingErr } = await supabase
+            .from('bookings')
+            .update({ status: nextStatus })
+            .eq('id', targetBookingId);
+          if (bookingErr && (nextStatus === 'AWAITING_APPROVAL' || nextStatus === 'NEEDS_REVISIT')) {
+            // Preserve IN_PROGRESS in DB if extended enum values aren't migrated yet
+            await supabase
+              .from('bookings')
+              .update({ status: 'IN_PROGRESS' })
+              .eq('id', targetBookingId);
+          }
+          const targetJobId = jobIndex !== -1 ? jobs[jobIndex].id : jobId;
+          if (targetJobId) {
+            await supabase
+              .from('jobs')
+              .update({ status: nextStatus, updated_at: now })
+              .eq('id', targetJobId);
+          }
+        } catch (sbErr) {
+          console.warn('Supabase UPDATE_STATUS warning:', sbErr);
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        job: jobIndex !== -1 ? jobs[jobIndex] : null,
+      });
     }
 
     if (action === 'CLAIM_REQUEST') {
@@ -403,8 +468,31 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'DELETE_JOB') {
-      const filtered = jobs.filter((j) => j.id !== jobId && j.booking_id !== body.bookingId);
+      const targetJob = jobIndex !== -1 ? jobs[jobIndex] : undefined;
+      const targetBookingId = body.bookingId || targetJob?.booking_id;
+      const targetJobId = jobId || targetJob?.id;
+
+      const filtered = jobs.filter(
+        (j) =>
+          (!targetJobId || (j.id !== targetJobId && j.booking_id !== targetJobId)) &&
+          (!targetBookingId || (j.booking_id !== targetBookingId && j.id !== targetBookingId))
+      );
       writeSharedJobs(filtered);
+
+      if (!isMockMode) {
+        try {
+          if (targetJobId) {
+            await supabase.from('jobs').delete().eq('id', targetJobId);
+          }
+          if (targetBookingId) {
+            await supabase.from('jobs').delete().eq('booking_id', targetBookingId);
+            await supabase.from('bookings').delete().eq('id', targetBookingId);
+          }
+        } catch (sbErr) {
+          console.warn('Supabase DELETE_JOB warning:', sbErr);
+        }
+      }
+
       return NextResponse.json({ success: true, count: filtered.length });
     }
 
